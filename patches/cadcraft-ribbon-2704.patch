@@ -179,7 +179,7 @@ index ca83a29..367d811 100644
  	Unload	Scarica
  	Unloaded	Scaricato
 diff --git a/crates/ui-egui/src/i18n/ko.tsv b/crates/ui-egui/src/i18n/ko.tsv
-index 2c3b99a..9ed863a 100644
+index 2c3b99a..72ed148 100644
 --- a/crates/ui-egui/src/i18n/ko.tsv
 +++ b/crates/ui-egui/src/i18n/ko.tsv
 @@ -3,6 +3,7 @@
@@ -198,6 +198,19 @@ index 2c3b99a..9ed863a 100644
  	Saved Path	저장된 경로
  	Unload	언로드
  	Unloaded	언로드됨
+@@ -1292,3 +1294,12 @@ menu	Modify	수정
+ 
+ # ArtCraft feature naming
+ 	Additional Tools	추가 도구
++	Add Window Item	창 항목 추가
++	AutoCAD Classic Style	오토캐드 클래식 스타일
++	Classic	클래식
++	Classic Style: the menu bar, tool bar, left Tool Sets and the command line, without the Ribbon.	클래식 스타일: 리본 없이 메뉴 막대, 도구 막대, 왼쪽 도구 세트, 명령행을 표시합니다.
++	Drag an item onto the Ribbon, or tap it to add or remove it.	항목을 리본으로 끌어다 놓거나 눌러서 추가·제거하세요.
++	Drop here to add it to the Ribbon	여기에 놓아 리본에 추가
++	Ribbon Style	리본 스타일
++	Drag to reorder, click to run, × or right-click to remove	끌어서 순서 이동, 눌러 실행, × 또는 우클릭으로 제거
++	Drop to move it here	여기에 놓아 위치 이동
 diff --git a/crates/ui-egui/src/i18n/pt_br.tsv b/crates/ui-egui/src/i18n/pt_br.tsv
 index 6e38cc8..b245b8e 100644
 --- a/crates/ui-egui/src/i18n/pt_br.tsv
@@ -347,7 +360,7 @@ index 2922934..b9ce136 100644
  	Display plot styles	显示打印样式
  	No plot style tables.	没有打印样式表。
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index d3e5b24..05e04c8 100644
+index d3e5b24..d7e5e7a 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
 @@ -73,6 +73,7 @@ pub mod palettes;
@@ -358,110 +371,237 @@ index d3e5b24..05e04c8 100644
  pub mod save_changed;
  pub mod save_loss;
  pub mod shortcut_menus;
-@@ -112,6 +113,8 @@ pub struct UiState {
+@@ -112,6 +113,10 @@ pub struct UiState {
  
      pub interface_language: i18n::Preference,
      pub show_toolsets: bool,
 +    /// The Ribbon under the menu bar (Home tab). On by default (Options > Display turns it off).
 +    pub show_ribbon: bool,
++    /// Window menu commands the user dragged (or added) onto the Ribbon, in the order added.
++    pub ribbon_window_items: Vec<String>,
      pub show_palettes: bool,
      pub show_toolbar: bool,
      pub show_file_tabs: bool,
-@@ -214,6 +217,7 @@ impl Default for UiState {
+@@ -214,6 +219,8 @@ impl Default for UiState {
  
              interface_language: i18n::Preference::default(),
              show_toolsets: true,
 +            show_ribbon: true,
++            ribbon_window_items: Vec::new(),
              show_palettes: true,
              show_toolbar: true,
              show_file_tabs: true,
-@@ -1400,6 +1404,9 @@ impl CadApp {
+@@ -809,6 +816,31 @@ impl CadApp {
+         self.session.bars_shown = cadcraft_engine::cmd::interface::InterfaceBars { menubar: self.ui.in_window_menu, toolbar: self.ui.show_toolbar };
+     }
+ 
++    /// Switch the interface between the Ribbon style and the AutoCAD Classic style.
++    ///
++    /// The Ribbon style shows the Ribbon and keeps the side panels hidden so the drawing gets the
++    /// width; the Classic style hides the Ribbon and turns on the menu bar, the tool bar, the left
++    /// Tool Sets panel and the bottom bars (command line, status bar). `show_ribbon` doubles as the
++    /// style flag, so `profile.json` keeps the choice across restarts.
++    pub fn set_interface_style(&mut self, classic: bool) {
++        if classic {
++            self.ui.show_ribbon = false;
++            self.ui.in_window_menu = true;
++            self.ui.show_toolbar = true;
++            self.ui.show_toolsets = true;
++            self.ui.show_palettes = false;
++            self.ui.show_status_bar = true;
++            self.ui.show_command_line = true;
++            self.ui.show_file_tabs = true;
++        } else {
++            self.ui.show_ribbon = true;
++            self.ui.in_window_menu = true;
++            self.ui.show_toolsets = false;
++            self.ui.show_palettes = false;
++        }
++        self.sync_bars();
++    }
++
+     /// The theme the interface shows now (the choice resolved against the OS appearance).
+     pub fn shown_theme(&self) -> egui::Theme {
+         self.shown_theme.unwrap_or_else(|| self.ui.theme.resolve(None))
+@@ -1400,7 +1432,10 @@ impl CadApp {
              chrome::file_tabs(self, ui);
          }
          let has_doc = !self.session.docs.is_empty() && !self.ui.start_tab;
+-        if has_doc && !self.ui.show_toolsets {
 +        if has_doc && self.ui.show_ribbon {
 +            ribbon::show(self, ui);
 +        }
-         if has_doc && !self.ui.show_toolsets {
++        if has_doc && !self.ui.show_toolsets && !self.ui.show_ribbon {
              palettes::toolsets_strip(self, ui);
          }
+         self.canvas.esc_used = false;
+diff --git a/crates/ui-egui/src/menus.rs b/crates/ui-egui/src/menus.rs
+index 3f9fc60..2ee1891 100644
+--- a/crates/ui-egui/src/menus.rs
++++ b/crates/ui-egui/src/menus.rs
+@@ -134,6 +134,8 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
+     ("ui.dialog.about", "About CADCraft", &["Help", "About CADCraft"], None),
+     ("ui.dialog.commands", "Command Reference", &["Help", "CADCraft Help"], Some("F1")),
+     ("ui.toggle.history", "Command History", &["Window", "Command History"], Some("F2")),
++    ("ui.style.ribbon", "Ribbon Style", &["Window", "Ribbon Style"], None),
++    ("ui.style.classic", "AutoCAD Classic Style", &["Window", "AutoCAD Classic Style"], None),
+     ("ui.cmdline.lines", "Command Line History Lines", &[], None),
+     ("ui.cmdline.clear", "Clear Command History", &[], None),
+     ("ui.dialog.language", "Interface Language", &["Edit", "Interface Language"], None),
+@@ -350,6 +352,12 @@ fn run_ui_toggle_command(app: &mut CadApp, id: &str, params: &Value) -> Option<R
+             toggle(&mut app.cmd.expanded, if id == "textscr" { &open } else { params });
+             Ok(json!({ "on": app.cmd.expanded }))
+         }
++        // The two interface styles: Ribbon (top ribbon, side panels hidden) and AutoCAD Classic
++        // (menu bar, tool bar, left Tool Sets and bottom bars, no ribbon). `show_ribbon` is the flag.
++        "ui.style.ribbon" | "ui.style.classic" => {
++            app.set_interface_style(id == "ui.style.classic");
++            Ok(json!({ "showRibbon": app.ui.show_ribbon, "classic": !app.ui.show_ribbon }))
++        }
+         _ => return None,
+     };
+     Some(result)
+@@ -815,8 +823,21 @@ pub(crate) fn shortcut_label(s: &str, mac: bool) -> String {
+ }
+ 
+ pub(crate) fn entry_ui(ui: &mut egui::Ui, e: &Entry, clicked: &mut Option<String>) {
++    entry_ui_drag(ui, e, clicked, false);
++}
++
++/// A menu entry. With `drag_to_ribbon` (the Window menu), each item can also be dragged onto the
++/// Ribbon to become a Ribbon button; a click still runs the command as before.
++fn entry_ui_drag(ui: &mut egui::Ui, e: &Entry, clicked: &mut Option<String>, drag_to_ribbon: bool) {
+     match e {
+         Entry::Item { label, id, shortcut, enabled } => {
++            if drag_to_ribbon && crate::ribbon::is_window_item(id) {
++                if crate::ribbon::window_menu_row(ui, id, label, shortcut.as_deref(), *enabled) {
++                    *clicked = Some(id.clone());
++                    ui.close();
++                }
++                return;
++            }
+             let mut b = egui::Button::new(crate::i18n::t(label));
+             if let Some(s) = shortcut {
+                 b = b.shortcut_text(shortcut_label(s, ui.ctx().os().is_mac()));
+@@ -829,7 +850,7 @@ pub(crate) fn entry_ui(ui: &mut egui::Ui, e: &Entry, clicked: &mut Option<String
+         Entry::Sub { label, children } => {
+             ui.menu_button(crate::i18n::menu(label), |ui| {
+                 for c in children {
+-                    entry_ui(ui, c, clicked);
++                    entry_ui_drag(ui, c, clicked, drag_to_ribbon);
+                 }
+             });
+         }
+@@ -858,7 +879,7 @@ pub fn menu_bar(app: &mut CadApp, ui: &mut egui::Ui) {
+                             }
+                         }
+                         for e in entries {
+-                            entry_ui(ui, e, &mut clicked);
++                            entry_ui_drag(ui, e, &mut clicked, menu == "Window");
+                         }
+                     });
+                 }
 diff --git a/crates/ui-egui/src/options.rs b/crates/ui-egui/src/options.rs
-index 9005421..0a70fa4 100644
+index 9005421..7805438 100644
 --- a/crates/ui-egui/src/options.rs
 +++ b/crates/ui-egui/src/options.rs
-@@ -21,6 +21,7 @@
+@@ -21,6 +21,8 @@
  //! | `rightClickDefault`, `rightClickEdit` | with the time-sensitive right-click off, a right-click with no command running and nothing (`Default`) or something (`Edit`) selected: `"menu"` (the shortcut menu, default) or `"repeat"` (the last command) |
  //! | `rightClickCommand` | a right-click while a command runs, with the time-sensitive right-click off: `"menu"` (default), `"enter"`, or `"menuWithOptions"` (the menu when the prompt has options, else Enter) |
  //! | `systemCursor` | keep the system cursor visible over the drawing area |
-+//! | `showRibbon` | the Ribbon under the menu bar (default: on) |
++//! | `showRibbon` | the Ribbon under the menu bar (default: on); off is the AutoCAD Classic style |
++//! | `ribbonWindowItems` | command ids from the Window menu shown as Ribbon buttons, in order (string array) |
  //! | `systemTitleBar` | where the desktop leaves the window frame to the app (GNOME on Wayland), keep the desktop's frame instead of the framework's title bar with the window buttons |
  //! | `historyLines` | command-line history lines, 0–12 |
  //! | `modelBackground`, `paperBackground` | `"#rrggbb"`, or `null` for the default |
-@@ -247,6 +248,7 @@ struct UiChanges {
+@@ -247,6 +249,8 @@ struct UiChanges {
      right_click_edit: Option<IdleClick>,
      right_click_command: Option<CommandClick>,
      interface_scale: Option<f32>,
 +    show_ribbon: Option<bool>,
++    ribbon_window_items: Option<Vec<String>>,
      check_updates_at_start: Option<bool>,
  }
  
-@@ -270,6 +272,7 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
+@@ -270,6 +274,20 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
          }
          "saveFormat" => c.save_format = Some(crate::SaveFormat::parse(text()?).ok_or("saveFormat must be dxf or dwg")?),
          "systemCursor" => c.system_cursor = Some(v.as_bool().ok_or("systemCursor must be true or false")?),
 +        "showRibbon" => c.show_ribbon = Some(v.as_bool().ok_or("showRibbon must be true or false")?),
++        "ribbonWindowItems" => {
++            let list = v.as_array().ok_or("ribbonWindowItems must be an array of command ids")?;
++            let mut items: Vec<String> = Vec::new();
++            for entry in list {
++                let Some(text) = entry.as_str() else { continue };
++                let id = text.trim();
++                // Unknown or stale ids are dropped instead of failing the whole profile.
++                if !id.is_empty() && crate::ribbon::is_window_item(id) && !items.iter().any(|kept| kept == id) {
++                    items.push(id.to_string());
++                }
++            }
++            c.ribbon_window_items = Some(items);
++        }
          "systemTitleBar" => c.system_title_bar = Some(v.as_bool().ok_or("systemTitleBar must be true or false")?),
          "historyLines" => {
              let n = v.as_u64().filter(|n| *n <= crate::cmdline::MAX_LINES as u64).ok_or("historyLines must be a whole number from 0 to 12")?;
-@@ -333,6 +336,7 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
+@@ -333,6 +351,8 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
      m.insert("interfaceLanguage".into(), json!(app.ui.interface_language.code()));
      m.insert("saveFormat".into(), json!(app.ui.save_format.as_str()));
      m.insert("systemCursor".into(), json!(app.ui.system_cursor));
 +    m.insert("showRibbon".into(), json!(app.ui.show_ribbon));
++    m.insert("ribbonWindowItems".into(), json!(app.ui.ribbon_window_items));
      m.insert("systemTitleBar".into(), json!(app.ui.system_title_bar));
      m.insert("historyLines".into(), json!(app.ui.history_lines));
      m.insert("modelBackground".into(), color_json(o.model_background));
-@@ -393,6 +397,9 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
+@@ -393,6 +413,12 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
      if let Some(b) = ui.system_cursor {
          app.ui.system_cursor = b;
      }
 +    if let Some(b) = ui.show_ribbon {
-+        app.ui.show_ribbon = b;
++        app.set_interface_style(!b);
++    }
++    if let Some(items) = ui.ribbon_window_items.as_ref() {
++        app.ui.ribbon_window_items = items.clone();
 +    }
      if let Some(b) = ui.system_title_bar {
          app.ui.system_title_bar = b;
      }
-@@ -492,6 +499,7 @@ impl CadApp {
+@@ -492,6 +518,8 @@ impl CadApp {
              "sysvars": cadcraft_engine::cmd::options::profile(&self.session),
              "aliases": cadcraft_engine::cmd::file::alias_profile(),
              "systemCursor": self.ui.system_cursor,
 +            "showRibbon": self.ui.show_ribbon,
++            "ribbonWindowItems": self.ui.ribbon_window_items,
              "modelBackground": color_json(self.options.model_background),
              "paperBackground": color_json(self.options.paper_background),
              "selectionColor": color_json(self.options.selection_color),
-@@ -525,6 +533,7 @@ impl CadApp {
+@@ -525,6 +553,8 @@ impl CadApp {
          let mut c = UiChanges::default();
          for key in [
              "systemCursor",
 +            "showRibbon",
++            "ribbonWindowItems",
              "modelBackground",
              "paperBackground",
              "selectionColor",
-@@ -564,6 +573,9 @@ impl CadApp {
+@@ -564,6 +594,12 @@ impl CadApp {
          if let Some(n) = c.interface_scale {
              self.options.interface_scale = n;
          }
 +        if let Some(b) = c.show_ribbon {
-+            self.ui.show_ribbon = b;
++            self.set_interface_style(!b);
++        }
++        if let Some(items) = c.ribbon_window_items {
++            self.ui.ribbon_window_items = items;
 +        }
          if let Some(b) = c.check_updates_at_start {
              self.options.check_updates_at_start = b;
          }
 diff --git a/crates/ui-egui/src/options/dialog.rs b/crates/ui-egui/src/options/dialog.rs
-index 218a2e6..865cc30 100644
+index 218a2e6..95e17be 100644
 --- a/crates/ui-egui/src/options/dialog.rs
 +++ b/crates/ui-egui/src/options/dialog.rs
-@@ -262,6 +262,14 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
+@@ -262,6 +262,26 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
          changes.insert("systemCursor".into(), json!(system_cursor));
      }
      hint(ui, crate::tl!("Screen magnifiers, screen readers and recorders follow the system cursor."));
@@ -472,6 +612,18 @@ index 218a2e6..865cc30 100644
 +    hint(
 +        ui,
 +        crate::tl!("A tabbed command bar under the menu bar, with the Home tab's Draw, Modify, Annotation, Layers, Block and Properties panels."),
++    );
++    ui.horizontal(|ui| {
++        if ui.add(egui::Button::new(crate::tl!("Ribbon Style")).selected(app.ui.show_ribbon)).clicked() && !app.ui.show_ribbon {
++            changes.insert("showRibbon".into(), json!(true));
++        }
++        if ui.add(egui::Button::new(crate::tl!("AutoCAD Classic Style")).selected(!app.ui.show_ribbon)).clicked() && app.ui.show_ribbon {
++            changes.insert("showRibbon".into(), json!(false));
++        }
++    });
++    hint(
++        ui,
++        crate::tl!("Classic Style: the menu bar, tool bar, left Tool Sets and the command line, without the Ribbon."),
 +    );
      // Only where the framework's title bar carries the window buttons (GNOME on Wayland); elsewhere
      // the desktop draws the frame. `CADCRAFT_TITLEBAR` overrides the setting, so it isn't offered then.
@@ -542,14 +694,20 @@ index 6605d60..abd6801 100644
          }
 diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
 new file mode 100644
-index 0000000..a61f7db
+index 0000000..9d4a2d6
 --- /dev/null
 +++ b/crates/ui-egui/src/ribbon.rs
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,559 @@
 +//! The Ribbon: an opt-in tabbed command bar under the menu bar, as Windows drafting users
 +//! know it (`UiState::show_ribbon`, on by default — ArtCraft Android build; Options ▸ Display or
-+//! `ui.set {"showRibbon": false}`). Its panels are another view of the Tool Sets definitions, so there
-+//! is no second list of tools to maintain. First step: the Home tab (#306, #1492).
++//! `ui.set {"showRibbon": false}` switches to the AutoCAD Classic style). Its panels are another
++//! view of the Tool Sets definitions, so there is no second list of tools to maintain. First step:
++//! the Home tab (#306, #1492).
++//!
++//! Window menu items can be dragged onto the Ribbon (or picked from the `+` popup at the right of
++//! the tab row) to become Ribbon buttons, and dragged again by their buttons to change their
++//! order. The chosen command ids are kept in `UiState::ribbon_window_items` and saved in
++//! `profile.json` (`ribbonWindowItems`).
 +
 +use egui::{Rect, Sense, Stroke, pos2, vec2};
 +
@@ -563,6 +721,16 @@ index 0000000..a61f7db
 +
 +/// The tabs, in order. Only Home exists so far.
 +pub const TABS: &[&str] = &["Home"];
++
++/// The drag-and-drop payload of a Window menu item (or `+` popup row) being carried onto the
++/// Ribbon: dropping it adds the command.
++#[derive(Clone, Debug)]
++pub struct WindowDrag(pub String);
++
++/// The drag-and-drop payload of a Ribbon button being carried to a new place in the Window panel:
++/// dropping it reorders `UiState::ribbon_window_items`.
++#[derive(Clone, Debug)]
++pub struct ReorderDrag(pub String);
 +
 +fn group(name: &str) -> (&'static [Tool], &'static [Tool]) {
 +    DRAFTING.iter().find(|(n, _, _)| *n == name).map_or((&[], &[]), |(_, large, small)| (large, small))
@@ -587,15 +755,143 @@ index 0000000..a61f7db
 +    ]
 +}
 +
++/// The items of the Window menu: (command id, label as the Window menu shows it), in menu order.
++/// Engine commands (Next Drawing, Previous Drawing, Reference Manager) and the interface's own
++/// Window commands (Tool Sets, Tool Bar, Layers, ...) are both included.
++pub fn window_items() -> Vec<(String, String)> {
++    let mut out: Vec<(String, String)> = Vec::new();
++    let mut push = |id: &str, label: &str| {
++        if !id.is_empty() && !out.iter().any(|(kept, _)| kept == id) {
++            out.push((id.to_string(), label.to_string()));
++        }
++    };
++    for c in cadcraft_engine::command_specs() {
++        if c.menu.first() != Some(&"Window") {
++            continue;
++        }
++        let label = c.menu.last().filter(|s| !s.is_empty()).copied().unwrap_or(c.label);
++        push(c.id, label);
++    }
++    for (id, label, menu, _) in crate::menus::UI_COMMANDS {
++        if menu.first() != Some(&"Window") {
++            continue;
++        }
++        let label = menu.last().filter(|s| !s.is_empty()).copied().unwrap_or(label);
++        push(id, label);
++    }
++    out
++}
++
++/// Whether `id` is a Window menu command (so it may be added to the Ribbon).
++pub fn is_window_item(id: &str) -> bool {
++    cadcraft_engine::command_specs().iter().any(|c| c.id == id && c.menu.first() == Some(&"Window"))
++        || crate::menus::UI_COMMANDS.iter().any(|(cid, _, menu, _)| *cid == id && menu.first() == Some(&"Window"))
++}
++
++/// The Window menu label of `id`, or `None` when `id` is not a Window command.
++pub fn window_item_label(id: &str) -> Option<String> {
++    window_items().into_iter().find(|(known, _)| known == id).map(|(_, label)| label)
++}
++
++/// Where a drop at `x` goes among the Ribbon's Window buttons: the index of the first button whose
++/// middle is right of `x` (so the left half of a button is before it, the right half after it),
++/// or the end when `x` is past every button.
++fn insertion_index(rects: &[(String, Rect)], x: f32) -> usize {
++    for (i, (_, rect)) in rects.iter().enumerate() {
++        if x < rect.center().x {
++            return i;
++        }
++    }
++    rects.len()
++}
++
++fn split_known(stored: &[String]) -> (Vec<String>, Vec<String>) {
++    stored.iter().cloned().partition(|id| window_item_label(id.as_str()).is_some())
++}
++
++/// Move `id` to `target` (an index among the displayed Window buttons, before the button there or
++/// at the end). Unknown stored ids stay after the known ones.
++fn reordered(stored: &[String], id: &str, target: usize) -> Option<Vec<String>> {
++    let (displayed, unknown) = split_known(stored);
++    let from = displayed.iter().position(|kept| kept == id)?;
++    let mut target = target.min(displayed.len());
++    let mut order = displayed;
++    order.remove(from);
++    if target > from {
++        target -= 1;
++    }
++    order.insert(target.min(order.len()), id.to_string());
++    order.extend(unknown);
++    Some(order)
++}
++
++/// Insert `id` at `target` among the displayed Window buttons; unknown stored ids stay after them.
++fn inserted(stored: &[String], id: &str, target: usize) -> Vec<String> {
++    let (mut displayed, unknown) = split_known(stored);
++    let target = target.min(displayed.len());
++    displayed.insert(target, id.to_string());
++    displayed.extend(unknown);
++    displayed
++}
++
++/// One Window menu row that can also be dragged onto the Ribbon. Returns true when clicked.
++pub(crate) fn window_menu_row(ui: &mut egui::Ui, id: &str, label: &str, shortcut: Option<&str>, enabled: bool) -> bool {
++    let mut clicked = false;
++    ui.add_enabled_ui(enabled, |ui| {
++        let t = Tokens::get();
++        let text = crate::i18n::t(label);
++        let font = egui::FontId::proportional(13.0);
++        let text_w = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), t.text).size().x;
++        let sc = shortcut.map(|s| crate::menus::shortcut_label(s, ui.ctx().os().is_mac()));
++        let sc_w = sc.as_ref().map_or(0.0, |s| ui.painter().layout_no_wrap(s.clone(), egui::FontId::proportional(12.0), t.text_dim).size().x + 18.0);
++        let w = (text_w + sc_w + 20.0).max(150.0);
++        let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click_and_drag());
++        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
++        if resp.hovered() || resp.dragged() {
++            ui.painter().rect_filled(rect, 2.0, t.control_hover.gamma_multiply(0.6));
++        }
++        ui.painter().text(
++            pos2(rect.left() + 8.0, rect.center().y),
++            egui::Align2::LEFT_CENTER,
++            text,
++            font,
++            if enabled { t.text } else { t.text_dim },
++        );
++        if let Some(s) = sc {
++            ui.painter().text(
++                pos2(rect.right() - 8.0, rect.center().y),
++                egui::Align2::RIGHT_CENTER,
++                s,
++                egui::FontId::proportional(12.0),
++                t.text_dim,
++            );
++        }
++        if resp.drag_started() || (resp.dragged() && !egui::DragAndDrop::has_payload_of_type::<WindowDrag>(ui.ctx())) {
++            egui::DragAndDrop::set_payload(ui.ctx(), WindowDrag(id.to_string()));
++        }
++        clicked = resp.clicked();
++    });
++    clicked
++}
++
 +const TAB_H: f32 = 22.0;
 +const LARGE: f32 = 40.0;
 +const SMALL: f32 = 23.0;
 +const LABEL_H: f32 = 16.0;
++/// Width of the reserved `×` remove area at the right of a Ribbon Window button.
++const REMOVE_W: f32 = 22.0;
 +
 +/// Draw the ribbon as a top panel; a click starts the tool like a Tool Sets button.
 +pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
 +    let t = Tokens::get();
 +    let body_h = SMALL * 3.0 + 18.0;
++    let mut clicked: Option<String> = None;
++    let mut toggle_item: Option<String> = None;
++    let mut drop_item: Option<String> = None;
++    let mut drop_reorder: Option<String> = None;
++    let mut drop_at: Option<usize> = None;
++    // The Window buttons in their drawn order: (command id, rect), for drop positions.
++    let mut item_rects: Vec<(String, Rect)> = Vec::new();
 +    egui::Panel::top("cc_ribbon").exact_size(TAB_H + body_h + LABEL_H).frame(egui::Frame::NONE.fill(t.panel)).show(ui, |ui| {
 +        let r = ui.max_rect();
 +        let p = ui.painter().clone();
@@ -606,10 +902,23 @@ index 0000000..a61f7db
 +            let resp = ui.interact(tr, ui.scope_id().with(("ribbon_tab", name)), Sense::click());
 +            p.rect_filled(tr, 0.0, t.tab_active);
 +            p.text(tr.center(), egui::Align2::CENTER_CENTER, crate::i18n::t(name), egui::FontId::proportional(13.0), t.text);
-+            icons::describe_control(ui, &resp, crate::i18n::t(name), Some(true), true);
++            icons::describe_control(ui, &resp, name, Some(true), true);
 +            x += 64.0;
 +        }
-+        let mut clicked: Option<&'static str> = None;
++        // Right end of the tab row: the '+' Window item picker and the Classic style switch.
++        let plus_rect = Rect::from_min_size(pos2(r.right() - 30.0, r.top()), vec2(26.0, TAB_H));
++        let plus_resp = ui.interact(plus_rect, ui.scope_id().with("ribbon_add"), Sense::click());
++        p.rect_filled(plus_rect, 0.0, if plus_resp.hovered() { t.tab_active } else { t.chrome });
++        p.text(plus_rect.center(), egui::Align2::CENTER_CENTER, "+", egui::FontId::proportional(16.0), t.text);
++        icons::describe_control(ui, &plus_resp, "Add Window Item", None, false);
++        let classic_rect = Rect::from_min_size(pos2(r.right() - 90.0, r.top()), vec2(56.0, TAB_H));
++        let classic_resp = ui.interact(classic_rect, ui.scope_id().with("ribbon_classic"), Sense::click());
++        p.rect_filled(classic_rect, 0.0, if classic_resp.hovered() { t.tab_active } else { t.chrome });
++        p.text(classic_rect.center(), egui::Align2::CENTER_CENTER, crate::i18n::t("Classic"), egui::FontId::proportional(12.0), t.text);
++        icons::describe_control(ui, &classic_resp, "Classic", None, false);
++        if classic_resp.clicked() {
++            clicked = Some("ui.style.classic".to_string());
++        }
 +        let body = Rect::from_min_max(pos2(r.left(), r.top() + TAB_H), r.max);
 +        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
 +            egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
@@ -625,7 +934,7 @@ index 0000000..a61f7db
 +                                for (icon, cmd, tip) in &large {
 +                                    ui.add_enabled_ui(crate::palettes::command_known(cmd), |ui| {
 +                                        if icons::button(ui, *icon, LARGE, tip, false).clicked() {
-+                                            clicked = Some(cmd);
++                                            clicked = Some(cmd.to_string());
 +                                        }
 +                                    });
 +                                }
@@ -634,7 +943,7 @@ index 0000000..a61f7db
 +                                        for (icon, cmd, tip) in column {
 +                                            ui.add_enabled_ui(crate::palettes::command_known(cmd), |ui| {
 +                                                if icons::button(ui, *icon, SMALL, tip, false).clicked() {
-+                                                    clicked = Some(cmd);
++                                                    clicked = Some(cmd.to_string());
 +                                                }
 +                                            });
 +                                        }
@@ -654,14 +963,181 @@ index 0000000..a61f7db
 +                        let (sr, _) = ui.allocate_exact_size(vec2(1.0, body_h + LABEL_H), Sense::hover());
 +                        ui.painter().vline(sr.center().x, sr.y_range(), Stroke::new(1.0, t.border));
 +                    }
++                    // Window menu items added by dragging (or the '+' popup), as their own panel at
++                    // the right end, in a row. Each button can be dragged to a new place; unknown
++                    // ids in a saved state are skipped without failing.
++                    let ids: Vec<String> = app
++                        .ui
++                        .ribbon_window_items
++                        .iter()
++                        .filter(|id| window_item_label(id.as_str()).is_some())
++                        .cloned()
++                        .collect();
++                    if !ids.is_empty() {
++                        ui.add_space(6.0);
++                        ui.vertical(|ui| {
++                            ui.add_space(4.0);
++                            ui.horizontal(|ui| {
++                                ui.set_min_height(SMALL * 3.0 + 4.0);
++                                for id in &ids {
++                                    let Some(label) = window_item_label(id) else { continue };
++                                    let text = crate::i18n::t(&label);
++                                    let font = egui::FontId::proportional(12.5);
++                                    let text_w = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), t.text).size().x;
++                                    let w = (text_w + REMOVE_W + 14.0).max(64.0);
++                                    let h = SMALL * 2.0 + 12.0;
++                                    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click_and_drag());
++                                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
++                                    let fill = if resp.dragged() {
++                                        t.tab_active
++                                    } else if resp.hovered() {
++                                        t.control_hover.gamma_multiply(0.6)
++                                    } else {
++                                        t.panel
++                                    };
++                                    ui.painter().rect_filled(rect, 3.0, fill);
++                                    ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
++                                    ui.painter().text(
++                                        pos2(rect.left() + 7.0, rect.center().y),
++                                        egui::Align2::LEFT_CENTER,
++                                        text,
++                                        font,
++                                        t.text,
++                                    );
++                                    // The × at the right removes the button (safe on touch screens).
++                                    let xc = pos2(rect.right() - REMOVE_W / 2.0, rect.center().y);
++                                    ui.painter().text(xc, egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(14.0), t.text_dim);
++                                    let resp = resp.on_hover_text(crate::tl!("Drag to reorder, click to run, × or right-click to remove"));
++                                    if resp.secondary_clicked() {
++                                        toggle_item = Some(id.clone());
++                                    }
++                                    if resp.clicked() {
++                                        let on_remove = resp.interact_pointer_pos().is_some_and(|p| p.x >= rect.right() - REMOVE_W);
++                                        if on_remove {
++                                            toggle_item = Some(id.clone());
++                                        } else {
++                                            clicked = Some(id.clone());
++                                        }
++                                    }
++                                    if resp.drag_started() || (resp.dragged() && !egui::DragAndDrop::has_payload_of_type::<ReorderDrag>(ui.ctx())) {
++                                        egui::DragAndDrop::set_payload(ui.ctx(), ReorderDrag(id.clone()));
++                                    }
++                                    item_rects.push((id.clone(), rect));
++                                }
++                            });
++                            let (lr, _) = ui.allocate_exact_size(vec2(ui.min_rect().width(), LABEL_H), Sense::hover());
++                            ui.painter().text(
++                                lr.center(),
++                                egui::Align2::CENTER_CENTER,
++                                crate::i18n::t("Window"),
++                                egui::FontId::proportional(11.5),
++                                t.text_dim,
++                            );
++                        });
++                        ui.add_space(6.0);
++                        let (sr, _) = ui.allocate_exact_size(vec2(1.0, body_h + LABEL_H), Sense::hover());
++                        ui.painter().vline(sr.center().x, sr.y_range(), Stroke::new(1.0, t.border));
++                    }
 +                });
 +            });
 +        });
-+        if let Some(c) = clicked {
-+            app.cmd.buffer.clear();
-+            app.start(c);
++        // The '+' popup lists the Window menu items: drag one onto the Ribbon, or tap to add/remove.
++        let items = window_items();
++        egui::Popup::from_toggle_button_response(&plus_resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
++            ui.set_min_width(230.0);
++            ui.label(crate::tl!("Drag an item onto the Ribbon, or tap it to add or remove it."));
++            ui.separator();
++            egui::ScrollArea::vertical()
++                .max_height(280.0)
++                .scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Never, ..Default::default() })
++                .show(ui, |ui| {
++                    for (id, label) in &items {
++                        let added = app.ui.ribbon_window_items.iter().any(|kept| kept == id);
++                        let mark = if added { "✓" } else { "+" };
++                        let text = format!("{mark}  {}", crate::i18n::t(label));
++                        let (rect, resp) = ui.allocate_exact_size(vec2(230.0, 30.0), Sense::click_and_drag());
++                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, added, crate::i18n::t(label)));
++                        if resp.hovered() || resp.dragged() {
++                            ui.painter().rect_filled(rect, 3.0, t.control_hover.gamma_multiply(0.6));
++                        }
++                        ui.painter().text(
++                            pos2(rect.left() + 8.0, rect.center().y),
++                            egui::Align2::LEFT_CENTER,
++                            text,
++                            egui::FontId::proportional(13.0),
++                            t.text,
++                        );
++                        if resp.drag_started() || (resp.dragged() && !egui::DragAndDrop::has_payload_of_type::<WindowDrag>(ui.ctx())) {
++                            egui::DragAndDrop::set_payload(ui.ctx(), WindowDrag(id.clone()));
++                        }
++                        if resp.clicked() {
++                            toggle_item = Some(id.clone());
++                        }
++                    }
++                });
++        });
++        // A Window item dragged over the Ribbon: highlight the Ribbon (and its insertion point
++        // among the Window buttons) and add it, or move the dragged button, when released.
++        let adding = egui::DragAndDrop::payload::<WindowDrag>(ui.ctx());
++        let reordering = egui::DragAndDrop::payload::<ReorderDrag>(ui.ctx());
++        if (adding.is_some() || reordering.is_some()) && ui.ctx().rect_contains_pointer(ui.layer_id(), r) {
++            ui.painter().rect_stroke(r, 0.0, Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
++            let mut at = item_rects.len();
++            if let Some(pointer) = ui.ctx().pointer_interact_pos() {
++                at = insertion_index(&item_rects, pointer.x);
++                if !item_rects.is_empty() {
++                    let line_x = if at < item_rects.len() {
++                        item_rects[at].1.left() - 2.0
++                    } else {
++                        item_rects[item_rects.len() - 1].1.right() + 2.0
++                    };
++                    let top = r.top() + TAB_H + 5.0;
++                    let bottom = r.bottom() - LABEL_H - 3.0;
++                    ui.painter().vline(line_x, egui::Rangef::new(top, bottom), Stroke::new(3.0, t.accent));
++                }
++            }
++            let hint = if reordering.is_some() { "Drop to move it here" } else { "Drop here to add it to the Ribbon" };
++            ui.painter().text(
++                pos2(r.center().x, r.bottom() - 10.0),
++                egui::Align2::CENTER_CENTER,
++                crate::i18n::t(hint),
++                egui::FontId::proportional(12.0),
++                t.accent,
++            );
++            if ui.ctx().input(|i| i.pointer.any_released()) {
++                drop_at = Some(at);
++                if let Some(drag) = reordering {
++                    drop_reorder = Some(drag.0.clone());
++                } else if let Some(drag) = adding {
++                    drop_item = Some(drag.0.clone());
++                }
++                egui::DragAndDrop::clear_payload(ui.ctx());
++            }
 +        }
 +    });
++    // Unknown ids stay after the known ones instead of vanishing from a saved list.
++    let stored = app.ui.ribbon_window_items.clone();
++    if let Some(id) = drop_reorder {
++        if let Some(order) = reordered(&stored, &id, drop_at.unwrap_or(usize::MAX)) {
++            app.ui.ribbon_window_items = order;
++        }
++        egui::Popup::close_all(ui.ctx());
++    } else if let Some(id) = drop_item {
++        if is_window_item(&id) && !stored.iter().any(|kept| kept == &id) {
++            app.ui.ribbon_window_items = inserted(&stored, &id, drop_at.unwrap_or(usize::MAX));
++        }
++        egui::Popup::close_all(ui.ctx());
++    } else if let Some(id) = toggle_item {
++        if app.ui.ribbon_window_items.iter().any(|kept| kept == &id) {
++            app.ui.ribbon_window_items.retain(|kept| kept != &id);
++        } else if is_window_item(&id) {
++            app.ui.ribbon_window_items.push(id);
++        }
++    }
++    if let Some(c) = clicked {
++        app.cmd.buffer.clear();
++        crate::menus::activate(app, &c);
++    }
 +}
 +
 +#[cfg(test)]
@@ -671,8 +1147,10 @@ index 0000000..a61f7db
 +    #[test]
 +    fn the_ribbon_is_on_by_default() {
 +        assert!(crate::UiState::default().show_ribbon);
++        assert!(crate::UiState::default().ribbon_window_items.is_empty());
 +        let saved: crate::UiState = serde_json::from_value(serde_json::json!({})).unwrap();
 +        assert!(saved.show_ribbon, "older saved UI state has no field and keeps the ribbon on");
++        assert!(saved.ribbon_window_items.is_empty());
 +    }
 +
 +    #[test]
@@ -704,6 +1182,79 @@ index 0000000..a61f7db
 +        for id in ["text", "mtext", "dimlinear", "mleader"] {
 +            assert!(annotation.contains(&id), "Annotation lacks {id}: {annotation:?}");
 +        }
++    }
++
++    #[test]
++    fn window_items_are_the_window_menu_commands() {
++        let items = window_items();
++        for id in ["ui.toggle.toolsets", "ui.toggle.toolbar", "ui.dialog.layers", "ui.toggle.history", "xref", "document.next", "ui.style.classic"] {
++            assert!(is_window_item(id), "{id} should be a Window item: {items:?}");
++        }
++        assert_eq!(window_item_label("ui.toggle.toolsets").as_deref(), Some("Tool Sets"));
++        assert!(!is_window_item("line"));
++        assert!(!is_window_item("made.up"));
++        assert!(!is_window_item(""));
++    }
++
++    #[test]
++    fn ribbon_drop_indexes_follow_the_button_middle() {
++        let rects = vec![
++            ("a".to_string(), Rect::from_min_size(pos2(100.0, 0.0), vec2(60.0, 40.0))),
++            ("b".to_string(), Rect::from_min_size(pos2(170.0, 0.0), vec2(60.0, 40.0))),
++        ];
++        assert_eq!(insertion_index(&rects, 90.0), 0);
++        assert_eq!(insertion_index(&rects, 120.0), 0, "left half of a goes before a");
++        assert_eq!(insertion_index(&rects, 140.0), 1, "right half of a goes after a");
++        assert_eq!(insertion_index(&rects, 175.0), 1, "left half of b goes before b");
++        assert_eq!(insertion_index(&rects, 210.0), 2, "past the last button goes at the end");
++    }
++
++    #[test]
++    fn reordering_and_inserting_follow_the_drop_position() {
++        let stored: Vec<String> = ["ui.toggle.toolsets", "ui.toggle.toolbar", "ui.dialog.layers"].map(String::from).to_vec();
++        assert_eq!(reordered(&stored, "ui.dialog.layers", 0).unwrap(), ["ui.dialog.layers", "ui.toggle.toolsets", "ui.toggle.toolbar"]);
++        assert_eq!(reordered(&stored, "ui.toggle.toolsets", 2).unwrap(), ["ui.toggle.toolbar", "ui.toggle.toolsets", "ui.dialog.layers"]);
++        assert_eq!(reordered(&stored, "ui.toggle.toolsets", 3).unwrap(), ["ui.toggle.toolbar", "ui.dialog.layers", "ui.toggle.toolsets"]);
++        assert_eq!(reordered(&stored, "ui.toggle.toolsets", 0).unwrap(), stored, "dropping on itself keeps the order");
++        assert!(reordered(&stored, "not.there", 0).is_none());
++        assert_eq!(inserted(&stored, "xref", 1), ["ui.toggle.toolsets", "xref", "ui.toggle.toolbar", "ui.dialog.layers"]);
++        assert_eq!(inserted(&stored, "xref", 99), ["ui.toggle.toolsets", "ui.toggle.toolbar", "ui.dialog.layers", "xref"]);
++    }
++
++    #[test]
++    fn ribbon_window_items_ignore_unknown_ids_and_survive_the_profile() {
++        let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
++        let r = app
++            .run("options", serde_json::json!({"ribbonWindowItems": ["ui.toggle.toolsets", "not.a.window.item", 3, "ui.toggle.toolsets", "xref"]}))
++            .unwrap();
++        assert_eq!(r["ribbonWindowItems"], serde_json::json!(["ui.toggle.toolsets", "xref"]));
++        assert_eq!(app.ui.ribbon_window_items, vec!["ui.toggle.toolsets".to_string(), "xref".to_string()]);
++        let mut restarted = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
++        restarted.load_profile(&app.profile_json());
++        assert_eq!(restarted.ui.ribbon_window_items, vec!["ui.toggle.toolsets".to_string(), "xref".to_string()]);
++    }
++
++    #[test]
++    fn the_classic_style_switches_the_bars_and_survives_a_restart() {
++        let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
++        assert!(app.ui.show_ribbon);
++        app.run("ui.style.classic", serde_json::Value::Null).unwrap();
++        assert!(!app.ui.show_ribbon);
++        assert!(app.ui.in_window_menu);
++        assert!(app.ui.show_toolbar);
++        assert!(app.ui.show_toolsets);
++        assert!(app.ui.show_status_bar);
++        assert!(app.ui.show_command_line);
++        let mut restarted = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
++        restarted.load_profile(&app.profile_json());
++        assert!(!restarted.ui.show_ribbon);
++        assert!(restarted.ui.show_toolsets, "Classic keeps the left Tool Sets panel on after a restart");
++        assert!(restarted.ui.show_toolbar);
++        assert!(!restarted.ui.show_palettes);
++        restarted.run("ui.style.ribbon", serde_json::Value::Null).unwrap();
++        assert!(restarted.ui.show_ribbon);
++        assert!(!restarted.ui.show_toolsets);
++        assert!(!restarted.ui.show_palettes);
 +    }
 +}
 diff --git a/crates/ui-egui/tests/it/main.rs b/crates/ui-egui/tests/it/main.rs
