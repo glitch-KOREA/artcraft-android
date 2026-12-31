@@ -36,7 +36,7 @@ marker = android_dir / ".artcraft-android-builder-generated"
 # Bump this whenever the generated launcher template changes so stale wrappers (which live in the
 # source checkout and would otherwise be preserved forever) are regenerated automatically instead
 # of failing against a newer app API.
-GENERATOR_VERSION = "98"
+GENERATOR_VERSION = "99"
 
 # Official Storytold suite apps use the fork's GPU canvas/compositor, GPU export and 3D renderers.
 # Those features need Vulkan capabilities the Android GLES backend lacks or never converges on
@@ -5439,6 +5439,8 @@ fn android_clipboard_set_html(app: &AndroidApp, text: &str, html: &str) -> bool 
 /// codec AutoLISP's `entget`/`entmake`/`entmod` use. The engine keeps its I/O out on purpose —
 /// the host installs these (the desktop app does, see apps/cadcraft/src/main.rs).
 fn install_cadcraft_io() {
+    // Android cannot spawn a --dwg-worker child process; allow in-process DWG conversion.
+    cadcraft_io::dwg_worker::allow_in_process();
     __ENGINE__::cmd::file::set_io(__ENGINE__::cmd::file::IoHooks {
         read: |b, name| cadcraft_io::read(b, name).map_err(|e| e.to_string()),
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
