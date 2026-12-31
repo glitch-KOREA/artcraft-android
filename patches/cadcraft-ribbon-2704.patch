@@ -1,0 +1,801 @@
+diff --git a/crates/ui-egui/src/i18n/ar.tsv b/crates/ui-egui/src/i18n/ar.tsv
+index dadc311..2c1664c 100644
+--- a/crates/ui-egui/src/i18n/ar.tsv
++++ b/crates/ui-egui/src/i18n/ar.tsv
+@@ -37,6 +37,7 @@
+ 	> Greater than	> أكبر من
+ 	A built-in table: editing it keeps an edited copy in the drawing.	جدول مدمج: تحريره يُبقي نسخة محررة في الرسم.
+ 	A drawing opened from a file keeps that file's format.	الرسم المفتوح من ملف يحتفظ بتنسيق ذلك الملف.
++	A tabbed command bar under the menu bar, with the Home tab's Draw, Modify, Annotation, Layers, Block and Properties panels.	شريط أوامر بعلامات تبويب أسفل شريط القوائم، يحوي لوحات علامة التبويب الرئيسية: رسم، تعديل، تعليق توضيحي، طبقات، كتلة وخصائص.
+ 	A variable name starts with a letter and has only letters, digits and _	يبدأ اسم المتغير بحرف ولا يحوي إلا أحرفاً وأرقاماً و _
+ 	About	حول
+ 	About CADCraft	حول CADCraft
+@@ -804,6 +805,7 @@
+ 	Reverse zoom direction	عكس اتجاه التكبير
+ 	Revision Cloud	سحابة المراجعة
+ 	Revolve	دوران
++	Ribbon	الشريط
+ 	Right	يمين
+ 	Rotate	تدوير
+ 	Rotation	التدوير
+diff --git a/crates/ui-egui/src/i18n/bs.tsv b/crates/ui-egui/src/i18n/bs.tsv
+index cb5f26c..6102aed 100644
+--- a/crates/ui-egui/src/i18n/bs.tsv
++++ b/crates/ui-egui/src/i18n/bs.tsv
+@@ -5,6 +5,7 @@
+ # and common.tsv). Not yet reviewed by a native speaker.
+ # UTF-8: context<TAB>English source<TAB>Bosnian translation.
+ # @plural = one|few|other forms for integer counts.
++	A tabbed command bar under the menu bar, with the Home tab's Draw, Modify, Annotation, Layers, Block and Properties panels.	Traka naredbi s karticama ispod trake izbornika, s pločama kartice Početna: Crtanje, Izmjena, Anotacija, Slojevi, Blok i Svojstva.
+ 	Apply	Primijeni
+ 	Attach DWG...	Priloži DWG...
+ 	Bind	Veži
+@@ -22,6 +23,7 @@
+ 	References: {n}	Reference: {n}
+ 	Reload	Ponovo učitaj
+ 	Reload All	Ponovo učitaj sve
++	Ribbon	Vrpca
+ 	Saved Path	Sačuvana putanja
+ 	Unload	Isprazni iz memorije
+ 	Unloaded	Ispražnjeno iz memorije
+diff --git a/crates/ui-egui/src/i18n/cs.tsv b/crates/ui-egui/src/i18n/cs.tsv
+index 039b4d8..61a48fe 100644
+--- a/crates/ui-egui/src/i18n/cs.tsv
++++ b/crates/ui-egui/src/i18n/cs.tsv
+@@ -3,6 +3,7 @@
+ # Written from the meaning of CADCraft English strings; no proprietary translations copied.
+ # UTF-8: context<TAB>English source<TAB>Czech translation.
+ # @plural = one|few|other forms for integer counts.
++	A tabbed command bar under the menu bar, with the Home tab's Draw, Modify, Annotation, Layers, Block and Properties panels.	Panel příkazů s kartami pod řádkem nabídek s panely karty Výchozí: Kreslit, Upravit, Poznámky, Hladiny, Blok a Vlastnosti.
+ 	Apply	Použít
+ 	Attach DWG...	Připojit DWG...
+ 	Bind	Svázat
+@@ -20,6 +21,7 @@
+ 	References: {n}	Reference: {n}
+ 	Reload	Znovu načíst
+ 	Reload All	Znovu načíst vše
++	Ribbon	Pás karet
+ 	Saved Path	Uložená cesta
+ 	Unload	Uvolnit
+ 	Unloaded	Uvolněno
+diff --git a/crates/ui-egui/src/i18n/de.tsv b/crates/ui-egui/src/i18n/de.tsv
+index e585946..a2a77d9 100644
+--- a/crates/ui-egui/src/i18n/de.tsv
++++ b/crates/ui-egui/src/i18n/de.tsv
+@@ -27,6 +27,7 @@
+ 	<> Not Equal	<> Ungleich
+ 	= Equals	= Gleich
+ 	> Greater than	> Größer als
++	A tabbed command bar under the menu bar, with the Home tab's Draw, Modify, Annotation, Layers, Block and Properties panels.	Eine Befehlsleiste mit Registerkarten unter der Menüleiste, mit den Gruppen Zeichnen, Ändern, Beschriftung, Layer, Block und Eigenschaften der Registerkarte Start.
+ 	About	Über
+ 	About CADCraft	Über CADCraft
+ 	Absolute	Absolut
+@@ -545,6 +546,7 @@
+ 	New STB	Neue STB
+ 	New style	Neuer Stil
+ 	Reset Panel Layout	Panel-Anordnung zurücksetzen
++	Ribbon	Multifunktionsleiste
+ 	Use for this layout	Für dieses Layout verwenden
+ 	Display plot styles	Plotstile anzeigen
+ 	No plot style tables.	Keine Plotstiltabellen.
+diff --git a/crates/ui-egui/src/i18n/el.tsv b/crates/ui-egui/src/i18n/el.tsv
+index c1e833b..7fa1364 100644
+--- a/crates/ui-egui/src/i18n/el.tsv
++++ b/crates/ui-egui/src/i18n/el.tsv
+@@ -33,6 +33,7 @@
+ 	> Greater than	> Μεγαλύτερο από
+ 	A built-in table: editing it keeps an edited copy in the drawing.	Ενσωματωμένος πίνακας: με την επεξεργασία του αποθηκεύεται τροποποιημένο αντίγραφο στο σχέδιο.
+ 	A drawing opened from a file keeps that file's format.	Ένα σχέδιο που ανοίγεται από αρχείο διατηρεί τη μορφή του αρχείου του.
++	A tabbed command bar under the menu bar, with the Home tab's Draw, Modify, Annotation, Layers, Block and Properties panels.	Γραμμή εντολών με καρτέλες κάτω από τη γραμμή μενού, με τα πλαίσια Σχεδίαση, Τροποποίηση, Σχολιασμός, Επίπεδα, Μπλοκ και Ιδιότητες της καρτέλας Αρχική.
+ 	A variable name starts with a letter and has only letters, digits and _	Το όνομα μιας μεταβλητής αρχίζει με γράμμα και περιέχει μόνο γράμματα, ψηφία και _
+ 	About	Πληροφορίες
+ 	About CADCraft	Πληροφορίες για το CADCraft
+@@ -913,6 +914,7 @@
+ 	Reverse zoom direction	Αντιστροφή κατεύθυνσης μεγέθυνσης
+ 	Revision Cloud	Σύννεφο αναθεώρησης (Revision Cloud)
+ 	Revolve	Περιστροφή για δημιουργία στερεού (Revolve)
++	Ribbon	Κορδέλα
+ 	Right	Δεξιά
+ 	Rotate	Περιστροφή (Rotate)
+ 	Rotation	Γωνία περιστροφής
+diff --git a/crates/ui-egui/src/i18n/es.tsv b/crates/ui-egui/src/i18n/es.tsv
+index 4cc5647..cf643f3 100644
+--- a/crates/ui-egui/src/i18n/es.tsv
++++ b/crates/ui-egui/src/i18n/es.tsv
+@@ -28,6 +28,7 @@
+ 	= Equals	= Igual a
+ 	> Greater than	> Mayor que
+ 	A drawing opened from a file keeps that file's format.	Un dibujo abierto desde un archivo conserva el formato de ese archivo.
++	A tabbed command bar under the menu bar, with the Home tab's Draw, Modify, Annotation, Layers, Block and Properties panels.	Una barra de comandos con fichas bajo la barra de menús, con los grupos Dibujo, Modificar, Anotación, Capas, Bloque y Propiedades de la ficha Inicio.
+ 	A variable name starts with a letter and has only letters, digits and _	El nombre de una variable empieza por una letra y solo lleva letras, dígitos y _
+ 	About	Acerca de
+ 	About CADCraft	Acerca de CADCraft
+@@ -707,6 +708,7 @@
+ 	Reset Panel Layout	Restablecer disposición de paneles
+ 	Reset keeps the interface language.	Restablecer conserva el idioma de la interfaz.
+ 	Reset to Defaults	Restablecer valores predeterminados
++	Ribbon	Cinta de opciones
+ 	SVG drawings (SVG, SVGZ)	Dibujos SVG (SVG, SVGZ)
+ 	Save new drawings as	Guardar los dibujos nuevos como
+ 	Saved Path	Ruta guardada
+diff --git a/crates/ui-egui/src/i18n/fr.tsv b/crates/ui-egui/src/i18n/fr.tsv
+index c2a7f2f..97f0b6f 100644
+--- a/crates/ui-egui/src/i18n/fr.tsv
++++ b/crates/ui-egui/src/i18n/fr.tsv
+@@ -27,6 +27,7 @@
+ 	<> Not Equal	<> Différent de
+ 	= Equals	= Égal à
+ 	> Greater than	> Supérieur à
++	A tabbed command bar under the menu bar, with the Home tab's Draw, Modify, Annotation, Layers, Block and Properties panels.	Une barre de commandes à onglets sous la barre de menus, avec les groupes Dessin, Modification, Annotation, Calques, Bloc et Propriétés de l'onglet Début.
+ 	About	À propos
+ 	About CADCraft	À propos de CADCraft
+ 	Absolute	Absolu
+@@ -539,6 +540,7 @@
+ 	New STB	Nouvelle STB
+ 	New style	Nouveau style
+ 	Reset Panel Layout	Réinitialiser la disposition des panneaux
++	Ribbon	Ruban
+ 	Use for this layout	Utiliser pour cette présentation
+ 	Display plot styles	Afficher les styles de tracé
+ 	No plot style tables.	Aucune table de styles de tracé.
+diff --git a/crates/ui-egui/src/i18n/hu.tsv b/crates/ui-egui/src/i18n/hu.tsv
+index 56da2d8..d731174 100644
+--- a/crates/ui-egui/src/i18n/hu.tsv
++++ b/crates/ui-egui/src/i18n/hu.tsv
+@@ -48,6 +48,7 @@
+ 	> Greater than	> Nagyobb
+ 	A built-in table: editing it keeps an edited copy in the drawing.	Beépített táblázat: szerkesztéskor a módosított másolata a rajzba kerül.
+ 	A drawing opened from a file keeps that file's format.	A fájlból megnyitott rajz megtartja a fájl formátumát.
++	A tabbed command bar under the menu bar, with the Home tab's Draw, Modify, Annotation, Layers, Block and Properties panels.	Füles parancssáv a menüsor alatt a Kezdőlap fül Rajzolás, Módosítás, Feliratozás, Fóliák, Blokk és Tulajdonságok paneljeivel.
+ 	A variable name starts with a letter and has only letters, digits and _	A változónév betűvel kezdődik, és csak betűt, számjegyet és _ jelet tartalmazhat
+ 	About	Névjegy
+ 	About CADCraft	A CADCraft névjegye
+@@ -879,6 +880,7 @@
+ 	Reverse zoom direction	Fordított nagyítási irány
+ 	Revision Cloud	Revíziós felhő
+ 	Revolve	Forgatás tengely körül
++	Ribbon	Menüszalag
+ 	Right	Jobbra
+ 	Rotate	Elforgatás
+ 	Rotation	Elforgatás
+diff --git a/crates/ui-egui/src/i18n/it.tsv b/crates/ui-egui/src/i18n/it.tsv
+index ca83a29..367d811 100644
+--- a/crates/ui-egui/src/i18n/it.tsv
++++ b/crates/ui-egui/src/i18n/it.tsv
+@@ -8,6 +8,7 @@
+ menu	View	Visualizza
+ menu	Modify	Edita
+ # External References palette.
++	A tabbed command bar under the menu bar, with the Home tab's Draw, Modify, Annotation, Layers, Block and Properties panels.	Una barra dei comandi a schede sotto la barra dei menu, con i gruppi Disegna, Modifica, Annotazione, Layer, Blocco e Proprietà della scheda Inizio.
+ 	Apply	Applica
+ 	Attach DWG...	Associa DWG...
+ 	Bind	Unisci
+@@ -25,6 +26,7 @@ menu	Modify	Edita
+ 	References: {n}	Riferimenti: {n}
+ 	Reload	Ricarica
+ 	Reload All	Ricarica tutto
++	Ribbon	Barra multifunzione
+ 	Saved Path	Percorso salvato
+ 	Unload	Scarica
+ 	Unloaded	Scaricato
+diff --git a/crates/ui-egui/src/i18n/ko.tsv b/crates/ui-egui/src/i18n/ko.tsv
+index 2c3b99a..9ed863a 100644
+--- a/crates/ui-egui/src/i18n/ko.tsv
++++ b/crates/ui-egui/src/i18n/ko.tsv
+@@ -3,6 +3,7 @@
+ # Written from CADCraft English strings; no proprietary translations copied.
+ # UTF-8: context<TAB>English source<TAB>Korean translation.
+ # @plural uses a single Korean form with {n}.
++	A tabbed command bar under the menu bar, with the Home tab's Draw, Modify, Annotation, Layers, Block and Properties panels.	메뉴 막대 아래의 탭식 명령 막대로, 홈 탭의 그리기, 수정, 주석, 도면층, 블록, 특성 패널을 담습니다.
+ 	Apply	적용
+ 	Attach DWG...	DWG 부착...
+ 	Bind	결합
+@@ -20,6 +21,7 @@
+ 	References: {n}	참조: {n}개
+ 	Reload	다시 로드
+ 	Reload All	모두 다시 로드
++	Ribbon	리본
+ 	Saved Path	저장된 경로
+ 	Unload	언로드
+ 	Unloaded	언로드됨
+diff --git a/crates/ui-egui/src/i18n/pt_br.tsv b/crates/ui-egui/src/i18n/pt_br.tsv
+index 6e38cc8..b245b8e 100644
+--- a/crates/ui-egui/src/i18n/pt_br.tsv
++++ b/crates/ui-egui/src/i18n/pt_br.tsv
+@@ -28,6 +28,7 @@
+ 	= Equals	= Igual a
+ 	> Greater than	> Maior que
+ 	A drawing opened from a file keeps that file's format.	Um desenho aberto de um arquivo mantém o formato desse arquivo.
++	A tabbed command bar under the menu bar, with the Home tab's Draw, Modify, Annotation, Layers, Block and Properties panels.	Uma barra de comandos com guias sob a barra de menus, com os painéis Desenhar, Modificar, Anotação, Camadas, Bloco e Propriedades da guia Início.
+ 	A variable name starts with a letter and has only letters, digits and _	Um nome de variável começa com uma letra e contém apenas letras, dígitos e _
+ 	About	Sobre
+ 	About CADCraft	Sobre o CADCraft
+@@ -699,6 +700,7 @@
+ 	Reset Panel Layout	Redefinir layout dos painéis
+ 	Reset keeps the interface language.	A redefinição mantém o idioma da interface.
+ 	Reset to Defaults	Redefinir para os padrões
++	Ribbon	Faixa de opções
+ 	SVG drawings (SVG, SVGZ)	Desenhos SVG (SVG, SVGZ)
+ 	Save new drawings as	Salvar novos desenhos como
+ 	Saved Path	Caminho salvo
+diff --git a/crates/ui-egui/src/i18n/ru.tsv b/crates/ui-egui/src/i18n/ru.tsv
+index 46c2fd1..1d02373 100644
+--- a/crates/ui-egui/src/i18n/ru.tsv
++++ b/crates/ui-egui/src/i18n/ru.tsv
+@@ -27,6 +27,7 @@
+ 	<> Not Equal	<> Не равно
+ 	= Equals	= Равно
+ 	> Greater than	> Больше чем
++	A tabbed command bar under the menu bar, with the Home tab's Draw, Modify, Annotation, Layers, Block and Properties panels.	Панель команд с вкладками под строкой меню с панелями вкладки Главная: Рисование, Редактирование, Аннотации, Слои, Блок и Свойства.
+ 	About	О программе
+ 	About CADCraft	О CADCraft
+ 	Absolute	Абсолютные
+@@ -540,6 +541,7 @@
+ 	New STB	Новая STB
+ 	New style	Новый стиль
+ 	Reset Panel Layout	Сбросить расположение панелей
++	Ribbon	Лента
+ 	Use for this layout	Использовать для этого листа
+ 	Display plot styles	Показывать стили печати
+ 	No plot style tables.	Нет таблиц стилей печати.
+diff --git a/crates/ui-egui/src/i18n/sv.tsv b/crates/ui-egui/src/i18n/sv.tsv
+index 1885760..024a2b6 100644
+--- a/crates/ui-egui/src/i18n/sv.tsv
++++ b/crates/ui-egui/src/i18n/sv.tsv
+@@ -32,6 +32,7 @@
+ 	= Equals	= Lika med
+ 	> Greater than	> Större än
+ 	A drawing opened from a file keeps that file's format.	En ritning som öppnats från en fil behåller filens format.
++	A tabbed command bar under the menu bar, with the Home tab's Draw, Modify, Annotation, Layers, Block and Properties panels.	Ett kommandofält med flikar under menyraden, med fliken Starts paneler Rita, Ändra, Anteckning, Lager, Block och Egenskaper.
+ 	A variable name starts with a letter and has only letters, digits and _	Ett variabelnamn börjar med en bokstav och innehåller bara bokstäver, siffror och _
+ 	About	Om
+ 	About CADCraft	Om CADCraft
+@@ -702,6 +703,7 @@
+ 	Reset Panel Layout	Återställ panellayout
+ 	Reset keeps the interface language.	Återställningen behåller gränssnittsspråket.
+ 	Reset to Defaults	Återställ standardvärden
++	Ribbon	Menyfliksområde
+ 	SVG drawings (SVG, SVGZ)	SVG-ritningar (SVG, SVGZ)
+ 	Save new drawings as	Spara nya ritningar som
+ 	Saved Path	Sparad sökväg
+diff --git a/crates/ui-egui/src/i18n/tr.tsv b/crates/ui-egui/src/i18n/tr.tsv
+index dbafd35..42e590f 100644
+--- a/crates/ui-egui/src/i18n/tr.tsv
++++ b/crates/ui-egui/src/i18n/tr.tsv
+@@ -47,6 +47,7 @@
+ 	> Greater than	> Büyüktür
+ 	A built-in table: editing it keeps an edited copy in the drawing.	Yerleşik bir tablo: düzenlendiğinde düzenlenmiş bir kopyası çizimde tutulur.
+ 	A drawing opened from a file keeps that file's format.	Bir dosyadan açılan çizim o dosyanın biçimini korur.
++	A tabbed command bar under the menu bar, with the Home tab's Draw, Modify, Annotation, Layers, Block and Properties panels.	Menü çubuğunun altında sekmeli bir komut çubuğu; Giriş sekmesinin Çiz, Değiştir, Açıklama, Katmanlar, Blok ve Özellikler panelleriyle.
+ 	A variable name starts with a letter and has only letters, digits and _	Değişken adı bir harfle başlar ve yalnızca harf, rakam ve _ içerir
+ 	About	Hakkında
+ 	About CADCraft	CADCraft Hakkında
+@@ -880,6 +881,7 @@
+ 	Reverse zoom direction	Yakınlaştırma yönünü ters çevir
+ 	Revision Cloud	Revizyon Bulutu
+ 	Revolve	Döndürerek Oluştur
++	Ribbon	Şerit
+ 	Right	Sağ
+ 	Rotate	Döndür
+ 	Rotation	Döndürme
+diff --git a/crates/ui-egui/src/i18n/uk.tsv b/crates/ui-egui/src/i18n/uk.tsv
+index 0aa9dd9..b46185b 100644
+--- a/crates/ui-egui/src/i18n/uk.tsv
++++ b/crates/ui-egui/src/i18n/uk.tsv
+@@ -5,6 +5,7 @@
+ # Empty context = ordinary label; @plural = one|few|many forms with {n}.
+ # Keep command IDs, keywords, technology/product names and user data unchanged.
+ # External References palette (#525).
++	A tabbed command bar under the menu bar, with the Home tab's Draw, Modify, Annotation, Layers, Block and Properties panels.	Панель команд із вкладками під рядком меню з панелями вкладки Головна: Креслення, Редагування, Анотації, Шари, Блок і Властивості.
+ 	Apply	Застосувати
+ 	Attach DWG...	Приєднати DWG...
+ 	Bind	Вбудувати
+@@ -22,6 +23,7 @@
+ 	References: {n}	Посилань: {n}
+ 	Reload	Оновити
+ 	Reload All	Оновити всі
++	Ribbon	Стрічка
+ 	Saved Path	Збережений шлях
+ 	Unload	Вивантажити
+ 	Unloaded	Вивантажено
+diff --git a/crates/ui-egui/src/i18n/vi.tsv b/crates/ui-egui/src/i18n/vi.tsv
+index 577a19f..9b81204 100644
+--- a/crates/ui-egui/src/i18n/vi.tsv
++++ b/crates/ui-egui/src/i18n/vi.tsv
+@@ -4,6 +4,7 @@
+ # AutoCAD command names, command-line keywords and system variables stay in English.
+ # UTF-8: context<TAB>English source<TAB>Vietnamese translation.
+ # @plural = one form for every integer count (Vietnamese doesn't inflect a noun for number).
++	A tabbed command bar under the menu bar, with the Home tab's Draw, Modify, Annotation, Layers, Block and Properties panels.	Thanh lệnh có thẻ bên dưới thanh menu, với các bảng Vẽ, Sửa, Chú thích, Lớp, Khối và Thuộc tính của thẻ Trang chủ.
+ 	Apply	Áp dụng
+ 	Attach DWG...	Đính kèm DWG...
+ 	Bind	Gắn kết
+@@ -21,6 +22,7 @@
+ 	References: {n}	Tham chiếu: {n}
+ 	Reload	Nạp lại
+ 	Reload All	Nạp lại tất cả
++	Ribbon	Dải lệnh
+ 	Saved Path	Đường dẫn đã lưu
+ 	Unload	Bỏ nạp
+ 	Unloaded	Đã bỏ nạp
+diff --git a/crates/ui-egui/src/i18n/zh.tsv b/crates/ui-egui/src/i18n/zh.tsv
+index 2922934..b9ce136 100644
+--- a/crates/ui-egui/src/i18n/zh.tsv
++++ b/crates/ui-egui/src/i18n/zh.tsv
+@@ -27,6 +27,7 @@
+ 	<> Not Equal	<> 不等于
+ 	= Equals	= 等于
+ 	> Greater than	> 大于
++	A tabbed command bar under the menu bar, with the Home tab's Draw, Modify, Annotation, Layers, Block and Properties panels.	菜单栏下方的选项卡式命令栏，包含“主页”选项卡的绘图、修改、注释、图层、块和特性面板。
+ 	About	关于
+ 	About CADCraft	关于 CADCraft
+ 	Absolute	绝对
+@@ -39,6 +40,7 @@
+ 	All files	所有文件
+ 	Angle	角度
+ 	Angular	角度
++	Annotation	注释
+ 	Annotation Visibility	注释可见性
+ 	Annotation scale	注释比例
+ 	Apparent Intersection	外观交点
+@@ -548,6 +550,7 @@
+ 	New STB	新 STB
+ 	New style	新样式
+ 	Reset Panel Layout	重置面板布局
++	Ribbon	功能区
+ 	Use for this layout	用于此布局
+ 	Display plot styles	显示打印样式
+ 	No plot style tables.	没有打印样式表。
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index d3e5b24..05e04c8 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -73,6 +73,7 @@ pub mod palettes;
+ pub mod parametric;
+ pub mod plotstyles;
+ pub mod quick;
++pub mod ribbon;
+ pub mod save_changed;
+ pub mod save_loss;
+ pub mod shortcut_menus;
+@@ -112,6 +113,8 @@ pub struct UiState {
+ 
+     pub interface_language: i18n::Preference,
+     pub show_toolsets: bool,
++    /// The Ribbon under the menu bar (Home tab). On by default (Options > Display turns it off).
++    pub show_ribbon: bool,
+     pub show_palettes: bool,
+     pub show_toolbar: bool,
+     pub show_file_tabs: bool,
+@@ -214,6 +217,7 @@ impl Default for UiState {
+ 
+             interface_language: i18n::Preference::default(),
+             show_toolsets: true,
++            show_ribbon: true,
+             show_palettes: true,
+             show_toolbar: true,
+             show_file_tabs: true,
+@@ -1400,6 +1404,9 @@ impl CadApp {
+             chrome::file_tabs(self, ui);
+         }
+         let has_doc = !self.session.docs.is_empty() && !self.ui.start_tab;
++        if has_doc && self.ui.show_ribbon {
++            ribbon::show(self, ui);
++        }
+         if has_doc && !self.ui.show_toolsets {
+             palettes::toolsets_strip(self, ui);
+         }
+diff --git a/crates/ui-egui/src/options.rs b/crates/ui-egui/src/options.rs
+index 9005421..0a70fa4 100644
+--- a/crates/ui-egui/src/options.rs
++++ b/crates/ui-egui/src/options.rs
+@@ -21,6 +21,7 @@
+ //! | `rightClickDefault`, `rightClickEdit` | with the time-sensitive right-click off, a right-click with no command running and nothing (`Default`) or something (`Edit`) selected: `"menu"` (the shortcut menu, default) or `"repeat"` (the last command) |
+ //! | `rightClickCommand` | a right-click while a command runs, with the time-sensitive right-click off: `"menu"` (default), `"enter"`, or `"menuWithOptions"` (the menu when the prompt has options, else Enter) |
+ //! | `systemCursor` | keep the system cursor visible over the drawing area |
++//! | `showRibbon` | the Ribbon under the menu bar (default: on) |
+ //! | `systemTitleBar` | where the desktop leaves the window frame to the app (GNOME on Wayland), keep the desktop's frame instead of the framework's title bar with the window buttons |
+ //! | `historyLines` | command-line history lines, 0–12 |
+ //! | `modelBackground`, `paperBackground` | `"#rrggbb"`, or `null` for the default |
+@@ -247,6 +248,7 @@ struct UiChanges {
+     right_click_edit: Option<IdleClick>,
+     right_click_command: Option<CommandClick>,
+     interface_scale: Option<f32>,
++    show_ribbon: Option<bool>,
+     check_updates_at_start: Option<bool>,
+ }
+ 
+@@ -270,6 +272,7 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
+         }
+         "saveFormat" => c.save_format = Some(crate::SaveFormat::parse(text()?).ok_or("saveFormat must be dxf or dwg")?),
+         "systemCursor" => c.system_cursor = Some(v.as_bool().ok_or("systemCursor must be true or false")?),
++        "showRibbon" => c.show_ribbon = Some(v.as_bool().ok_or("showRibbon must be true or false")?),
+         "systemTitleBar" => c.system_title_bar = Some(v.as_bool().ok_or("systemTitleBar must be true or false")?),
+         "historyLines" => {
+             let n = v.as_u64().filter(|n| *n <= crate::cmdline::MAX_LINES as u64).ok_or("historyLines must be a whole number from 0 to 12")?;
+@@ -333,6 +336,7 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
+     m.insert("interfaceLanguage".into(), json!(app.ui.interface_language.code()));
+     m.insert("saveFormat".into(), json!(app.ui.save_format.as_str()));
+     m.insert("systemCursor".into(), json!(app.ui.system_cursor));
++    m.insert("showRibbon".into(), json!(app.ui.show_ribbon));
+     m.insert("systemTitleBar".into(), json!(app.ui.system_title_bar));
+     m.insert("historyLines".into(), json!(app.ui.history_lines));
+     m.insert("modelBackground".into(), color_json(o.model_background));
+@@ -393,6 +397,9 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
+     if let Some(b) = ui.system_cursor {
+         app.ui.system_cursor = b;
+     }
++    if let Some(b) = ui.show_ribbon {
++        app.ui.show_ribbon = b;
++    }
+     if let Some(b) = ui.system_title_bar {
+         app.ui.system_title_bar = b;
+     }
+@@ -492,6 +499,7 @@ impl CadApp {
+             "sysvars": cadcraft_engine::cmd::options::profile(&self.session),
+             "aliases": cadcraft_engine::cmd::file::alias_profile(),
+             "systemCursor": self.ui.system_cursor,
++            "showRibbon": self.ui.show_ribbon,
+             "modelBackground": color_json(self.options.model_background),
+             "paperBackground": color_json(self.options.paper_background),
+             "selectionColor": color_json(self.options.selection_color),
+@@ -525,6 +533,7 @@ impl CadApp {
+         let mut c = UiChanges::default();
+         for key in [
+             "systemCursor",
++            "showRibbon",
+             "modelBackground",
+             "paperBackground",
+             "selectionColor",
+@@ -564,6 +573,9 @@ impl CadApp {
+         if let Some(n) = c.interface_scale {
+             self.options.interface_scale = n;
+         }
++        if let Some(b) = c.show_ribbon {
++            self.ui.show_ribbon = b;
++        }
+         if let Some(b) = c.check_updates_at_start {
+             self.options.check_updates_at_start = b;
+         }
+diff --git a/crates/ui-egui/src/options/dialog.rs b/crates/ui-egui/src/options/dialog.rs
+index 218a2e6..865cc30 100644
+--- a/crates/ui-egui/src/options/dialog.rs
++++ b/crates/ui-egui/src/options/dialog.rs
+@@ -262,6 +262,14 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
+         changes.insert("systemCursor".into(), json!(system_cursor));
+     }
+     hint(ui, crate::tl!("Screen magnifiers, screen readers and recorders follow the system cursor."));
++    let mut ribbon = app.ui.show_ribbon;
++    if ui.checkbox(&mut ribbon, crate::tl!("Ribbon")).changed() {
++        changes.insert("showRibbon".into(), json!(ribbon));
++    }
++    hint(
++        ui,
++        crate::tl!("A tabbed command bar under the menu bar, with the Home tab's Draw, Modify, Annotation, Layers, Block and Properties panels."),
++    );
+     // Only where the framework's title bar carries the window buttons (GNOME on Wayland); elsewhere
+     // the desktop draws the frame. `CADCRAFT_TITLEBAR` overrides the setting, so it isn't offered then.
+     if app.system_title_bar_applies() {
+diff --git a/crates/ui-egui/src/palettes.rs b/crates/ui-egui/src/palettes.rs
+index 6605d60..abd6801 100644
+--- a/crates/ui-egui/src/palettes.rs
++++ b/crates/ui-egui/src/palettes.rs
+@@ -18,7 +18,8 @@ pub mod patterns;
+ /// The QuickCalc palette.
+ pub mod quickcalc;
+ 
+-type Tool = (Icon, &'static str, &'static str);
++/// A tool button: (icon, command id, label).
++pub type Tool = (Icon, &'static str, &'static str);
+ 
+ /// Tool Sets groups: (name, large tools, small tools).
+ pub const DRAFTING: &[(&str, &[Tool], &[Tool])] = &[
+@@ -137,7 +138,7 @@ pub const DRAFTING: &[(&str, &[Tool], &[Tool])] = &[
+     ),
+ ];
+ 
+-fn command_known(id: &str) -> bool {
++pub(crate) fn command_known(id: &str) -> bool {
+     cadcraft_engine::find_command(id).is_some() || crate::menus::is_ui_command(id)
+ }
+ 
+@@ -292,6 +293,19 @@ pub fn toolsets(app: &mut CadApp, ui: &mut egui::Ui) {
+     });
+ }
+ 
++/// The Layers palette's tool row; the Ribbon's Layers panel shows the same tools.
++pub const LAYER_TOOLS: &[Tool] = &[
++    (Icon::LayerProps, "ui.dialog.layers", "Layer Properties"),
++    (Icon::MakeCurrent, "laymcur", "Make Object's Layer Current"),
++    (Icon::LayerMatch, "laymch", "Match Layer"),
++    (Icon::LayerPrev, "layerp", "Previous Layer"),
++    (Icon::LayerIso, "layiso", "Isolate"),
++    (Icon::LayerOff, "layoff", "Turn Off Layer"),
++    (Icon::LayerFreeze, "layfrz", "Freeze Layer"),
++    (Icon::LayerLock, "laylck", "Lock Layer"),
++    (Icon::Unlock, "layulk", "Unlock Layer"),
++];
++
+ pub const MODELING: &[(&str, &[Tool], &[Tool])] = &[
+     (
+         "Primitives",
+@@ -426,18 +440,8 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
+     ui.horizontal(|ui| {
+         ui.add_space(8.0);
+         ui.spacing_mut().item_spacing = vec2(3.0, 0.0);
+-        for (icon, c, tip) in [
+-            (Icon::LayerProps, "ui.dialog.layers", "Layer Properties"),
+-            (Icon::MakeCurrent, "laymcur", "Make Object's Layer Current"),
+-            (Icon::LayerMatch, "laymch", "Match Layer"),
+-            (Icon::LayerPrev, "layerp", "Previous Layer"),
+-            (Icon::LayerIso, "layiso", "Isolate"),
+-            (Icon::LayerOff, "layoff", "Turn Off Layer"),
+-            (Icon::LayerFreeze, "layfrz", "Freeze Layer"),
+-            (Icon::LayerLock, "laylck", "Lock Layer"),
+-            (Icon::Unlock, "layulk", "Unlock Layer"),
+-        ] {
+-            if icons::button(ui, icon, 26.0, tip, false).clicked() {
++        for (icon, c, tip) in LAYER_TOOLS {
++            if icons::button(ui, *icon, 26.0, tip, false).clicked() {
+                 cmd = Some(c);
+             }
+         }
+diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
+new file mode 100644
+index 0000000..a61f7db
+--- /dev/null
++++ b/crates/ui-egui/src/ribbon.rs
+@@ -0,0 +1,160 @@
++//! The Ribbon: an opt-in tabbed command bar under the menu bar, as Windows drafting users
++//! know it (`UiState::show_ribbon`, on by default — ArtCraft Android build; Options ▸ Display or
++//! `ui.set {"showRibbon": false}`). Its panels are another view of the Tool Sets definitions, so there
++//! is no second list of tools to maintain. First step: the Home tab (#306, #1492).
++
++use egui::{Rect, Sense, Stroke, pos2, vec2};
++
++use crate::CadApp;
++use crate::icons::{self, Icon};
++use crate::palettes::{DRAFTING, LAYER_TOOLS, Tool};
++use crate::theme::Tokens;
++
++/// A ribbon panel: (name, large tools, small tools).
++pub type Panel = (&'static str, Vec<Tool>, Vec<Tool>);
++
++/// The tabs, in order. Only Home exists so far.
++pub const TABS: &[&str] = &["Home"];
++
++fn group(name: &str) -> (&'static [Tool], &'static [Tool]) {
++    DRAFTING.iter().find(|(n, _, _)| *n == name).map_or((&[], &[]), |(_, large, small)| (large, small))
++}
++
++/// The Home tab's panels, built from the Tool Sets categories.
++pub fn home() -> Vec<Panel> {
++    let (draw_l, draw_s) = group("Draw");
++    let (hatch_l, hatch_s) = group("Hatch");
++    let (modify_l, modify_s) = group("Modify");
++    let (text_l, text_s) = group("Text");
++    let (dim_l, dim_s) = group("Dimension");
++    let (leader_l, leader_s) = group("Leader");
++    let (block_l, block_s) = group("Block");
++    vec![
++        ("Draw", draw_l.to_vec(), [draw_s, hatch_l, hatch_s].concat()),
++        ("Modify", modify_l.to_vec(), modify_s.iter().copied().filter(|(_, cmd, _)| *cmd != "matchprop").collect()),
++        ("Annotation", [text_l, dim_l].concat(), [text_s, dim_s, leader_l, leader_s].concat()),
++        ("Layers", LAYER_TOOLS[..1].to_vec(), LAYER_TOOLS[1..].to_vec()),
++        ("Block", block_l.to_vec(), block_s.to_vec()),
++        ("Properties", vec![(Icon::Properties, "properties", "Properties")], vec![(Icon::MatchProp, "matchprop", "Match Properties")]),
++    ]
++}
++
++const TAB_H: f32 = 22.0;
++const LARGE: f32 = 40.0;
++const SMALL: f32 = 23.0;
++const LABEL_H: f32 = 16.0;
++
++/// Draw the ribbon as a top panel; a click starts the tool like a Tool Sets button.
++pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
++    let t = Tokens::get();
++    let body_h = SMALL * 3.0 + 18.0;
++    egui::Panel::top("cc_ribbon").exact_size(TAB_H + body_h + LABEL_H).frame(egui::Frame::NONE.fill(t.panel)).show(ui, |ui| {
++        let r = ui.max_rect();
++        let p = ui.painter().clone();
++        p.rect_filled(Rect::from_min_max(r.min, pos2(r.right(), r.top() + TAB_H)), 0.0, t.chrome);
++        let mut x = r.left() + 4.0;
++        for name in TABS {
++            let tr = Rect::from_min_size(pos2(x, r.top()), vec2(64.0, TAB_H));
++            let resp = ui.interact(tr, ui.scope_id().with(("ribbon_tab", name)), Sense::click());
++            p.rect_filled(tr, 0.0, t.tab_active);
++            p.text(tr.center(), egui::Align2::CENTER_CENTER, crate::i18n::t(name), egui::FontId::proportional(13.0), t.text);
++            icons::describe_control(ui, &resp, crate::i18n::t(name), Some(true), true);
++            x += 64.0;
++        }
++        let mut clicked: Option<&'static str> = None;
++        let body = Rect::from_min_max(pos2(r.left(), r.top() + TAB_H), r.max);
++        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
++            egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
++                ui.horizontal(|ui| {
++                    ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
++                    for (name, large, small) in home() {
++                        ui.add_space(6.0);
++                        ui.vertical(|ui| {
++                            ui.add_space(4.0);
++                            ui.horizontal(|ui| {
++                                // Every panel name sits on one line, however few tools the panel has.
++                                ui.set_min_height(SMALL * 3.0 + 4.0);
++                                for (icon, cmd, tip) in &large {
++                                    ui.add_enabled_ui(crate::palettes::command_known(cmd), |ui| {
++                                        if icons::button(ui, *icon, LARGE, tip, false).clicked() {
++                                            clicked = Some(cmd);
++                                        }
++                                    });
++                                }
++                                for column in small.chunks(3) {
++                                    ui.vertical(|ui| {
++                                        for (icon, cmd, tip) in column {
++                                            ui.add_enabled_ui(crate::palettes::command_known(cmd), |ui| {
++                                                if icons::button(ui, *icon, SMALL, tip, false).clicked() {
++                                                    clicked = Some(cmd);
++                                                }
++                                            });
++                                        }
++                                    });
++                                }
++                            });
++                            let (lr, _) = ui.allocate_exact_size(vec2(ui.min_rect().width(), LABEL_H), Sense::hover());
++                            ui.painter().text(
++                                lr.center(),
++                                egui::Align2::CENTER_CENTER,
++                                crate::i18n::t(name),
++                                egui::FontId::proportional(11.5),
++                                t.text_dim,
++                            );
++                        });
++                        ui.add_space(6.0);
++                        let (sr, _) = ui.allocate_exact_size(vec2(1.0, body_h + LABEL_H), Sense::hover());
++                        ui.painter().vline(sr.center().x, sr.y_range(), Stroke::new(1.0, t.border));
++                    }
++                });
++            });
++        });
++        if let Some(c) = clicked {
++            app.cmd.buffer.clear();
++            app.start(c);
++        }
++    });
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn the_ribbon_is_on_by_default() {
++        assert!(crate::UiState::default().show_ribbon);
++        let saved: crate::UiState = serde_json::from_value(serde_json::json!({})).unwrap();
++        assert!(saved.show_ribbon, "older saved UI state has no field and keeps the ribbon on");
++    }
++
++    #[test]
++    fn the_home_tab_has_the_six_panels_in_order_with_known_commands() {
++        assert_eq!(TABS, ["Home"]);
++        let panels = home();
++        let names: Vec<&str> = panels.iter().map(|(n, _, _)| *n).collect();
++        assert_eq!(names, ["Draw", "Modify", "Annotation", "Layers", "Block", "Properties"]);
++        for (name, large, small) in &panels {
++            assert!(!large.is_empty(), "{name} needs at least one large button");
++            let mut ids: Vec<&str> = large.iter().chain(small).map(|(_, cmd, _)| *cmd).collect();
++            for id in &ids {
++                assert!(crate::palettes::command_known(id), "{name}: {id} is not a command");
++            }
++            ids.sort_unstable();
++            ids.dedup();
++            assert_eq!(ids.len(), large.len() + small.len(), "{name} lists a tool twice");
++        }
++        let mut all: Vec<&str> = panels.iter().flat_map(|(_, l, s)| l.iter().chain(s)).map(|(_, cmd, _)| *cmd).collect();
++        let count = all.len();
++        all.sort_unstable();
++        all.dedup();
++        assert_eq!(all.len(), count, "a tool sits in two panels of the tab");
++        let draw: Vec<&str> = panels[0].1.iter().chain(&panels[0].2).map(|(_, cmd, _)| *cmd).collect();
++        for id in ["line", "pline", "circle", "arc", "hatch"] {
++            assert!(draw.contains(&id), "Draw lacks {id}: {draw:?}");
++        }
++        let annotation: Vec<&str> = panels[2].1.iter().chain(&panels[2].2).map(|(_, cmd, _)| *cmd).collect();
++        for id in ["text", "mtext", "dimlinear", "mleader"] {
++            assert!(annotation.contains(&id), "Annotation lacks {id}: {annotation:?}");
++        }
++    }
++}
+diff --git a/crates/ui-egui/tests/it/main.rs b/crates/ui-egui/tests/it/main.rs
+index 5a50e1d..d1de1e8 100644
+--- a/crates/ui-egui/tests/it/main.rs
++++ b/crates/ui-egui/tests/it/main.rs
+@@ -58,6 +58,7 @@ mod properties_units;
+ mod quickcalc_toggle;
+ mod rapid_clicks;
+ mod realtime_nav_release;
++mod ribbon_home;
+ mod save_changed_on_disk;
+ mod selection_cycling;
+ mod shared_controls;
+diff --git a/crates/ui-egui/tests/it/ribbon_home.rs b/crates/ui-egui/tests/it/ribbon_home.rs
+new file mode 100644
+index 0000000..d439abd
+--- /dev/null
++++ b/crates/ui-egui/tests/it/ribbon_home.rs
+@@ -0,0 +1,75 @@
++//! The Ribbon is on by default; `showRibbon: false` hides it. Its Home tab panels' buttons start
++//! the same commands as the Tool Sets (#306, #1492).
++
++use cadcraft_engine::Session;
++use cadcraft_ui_egui::{CadApp, Services};
++use egui::accesskit::Role;
++use egui::vec2;
++use egui_kittest::Harness;
++use egui_kittest::kittest::{NodeT, Queryable};
++use serde_json::json;
++
++fn harness(ribbon: bool) -> Harness<'static, CadApp> {
++    let mut app = CadApp::new(Session::default(), Services::default());
++    app.ui.in_window_menu = false;
++    app.ui.show_toolsets = false;
++    app.ui.show_palettes = false;
++    app.ui.show_ribbon = ribbon;
++    app.integrated_titlebar = true;
++    let mut harness = Harness::builder().with_size(vec2(1400.0, 900.0)).build_ui_state(
++        |ui, app: &mut CadApp| {
++            app.logic(&ui.ctx().clone());
++            app.ui(ui);
++        },
++        app,
++    );
++    harness.run_steps(5);
++    harness
++}
++
++#[test]
++fn the_ribbon_shows_only_when_asked() {
++    let off = harness(false);
++    assert!(off.query_by_role_and_label(Role::Tab, "Home").is_none(), "the ribbon is off by default");
++    let on = harness(true);
++    on.get_by_role_and_label(Role::Tab, "Home");
++    for label in ["Line", "Move", "Linear", "Layer Properties", "Insert Block", "Match Properties"] {
++        let button = on.get_by_role_and_label(Role::Button, label);
++        assert!(!button.accesskit_node().is_disabled(), "{label} is a known command, so its ribbon button is enabled");
++    }
++}
++
++#[test]
++fn clicking_a_ribbon_button_starts_its_command() {
++    let mut harness = harness(true);
++    assert!(harness.state().session.running.is_none());
++    harness.get_by_role_and_label(Role::Button, "Polyline").click();
++    harness.run_steps(5);
++    assert_eq!(harness.state().session.running.as_ref().map(|r| r.id.as_str()), Some("pline"));
++}
++
++#[test]
++fn the_options_checkbox_turns_the_ribbon_on_and_it_survives_a_restart() {
++    let mut harness = harness(false);
++    harness.state_mut().ui.dialog = Some("options".into());
++    harness.run_steps(5);
++    harness.get_by_role_and_label(Role::CheckBox, "Ribbon").click();
++    harness.run_steps(5);
++    assert!(harness.state().ui.show_ribbon, "the dialog's change reaches the interface state");
++    harness.get_by_role_and_label(Role::Tab, "Home");
++
++    let mut restarted = CadApp::new(Session::default(), Services::default());
++    restarted.load_profile(&harness.state().profile_json());
++    assert!(restarted.ui.show_ribbon);
++}
++
++#[test]
++fn the_options_json_form_validates_reports_and_resets_the_ribbon() {
++    let mut app = CadApp::new(Session::default(), Services::default());
++    assert!(app.ui.show_ribbon, "the ribbon is on by default");
++    assert!(app.run("options", json!({"showRibbon": "yes"})).is_err());
++    assert!(app.ui.show_ribbon);
++    assert_eq!(app.run("options", json!({"showRibbon": false})).unwrap()["showRibbon"], json!(false));
++    assert!(!app.ui.show_ribbon);
++    assert_eq!(app.run("options", json!({"reset": true})).unwrap()["showRibbon"], json!(true));
++}

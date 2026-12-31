@@ -36,7 +36,7 @@ marker = android_dir / ".artcraft-android-builder-generated"
 # Bump this whenever the generated launcher template changes so stale wrappers (which live in the
 # source checkout and would otherwise be preserved forever) are regenerated automatically instead
 # of failing against a newer app API.
-GENERATOR_VERSION = "99"
+GENERATOR_VERSION = "100"
 
 # Official Storytold suite apps use the fork's GPU canvas/compositor, GPU export and 3D renderers.
 # Those features need Vulkan capabilities the Android GLES backend lacks or never converges on
@@ -1555,9 +1555,15 @@ fn saf_services(bridge: saf::Bridge, state: Arc<SafState>, _inbox: SafInbox) -> 
     let open_state = Arc::clone(&state);
     let save_bridge = bridge.clone_ref();
     let save_state = Arc::clone(&state);
+    let lisp_bridge = bridge.clone_ref();
+    let lisp_state = Arc::clone(&state);
     Services {
         pick_open: Some(Box::new(move || saf_open_paths(&open_bridge, &open_state).into_iter().next())),
         pick_save: Some(Box::new(move |name: &str| saf_save_path(&save_bridge, &save_state, name))),
+        // APPLOAD/AP: without `pick_lisp` the upstream command has no file dialog and falls back
+        // to asking for a file name on the command line (no path the app can read on Android).
+        // Open the system picker like `pick_open`; the staged private copy is the path APPLOAD loads.
+        pick_lisp: Some(Box::new(move |_dir: &str| saf_open_paths(&lisp_bridge, &lisp_state).into_iter().next())),
         ..Services::default()
     }
 }
@@ -3787,6 +3793,15 @@ PERSIST_AFTER_LOAD = {
     "            }\n",
     "gridcraft": "            inner.open_backstage(@UI@::backstage::Page::Home);\n",
     "deckcraft": "            inner.open_backstage(@UI@::backstage::Page::Home);\n",
+    # CADCraft phones: the Ribbon across the top (upstream PR #2704, default on in the patched
+    # crates/ui-egui) carries the Tool Sets and the Layers/Properties tool rows, so while it is on
+    # the two side panels (left Tool Sets, right Layers/Properties) start hidden and the drawing
+    # gets the width. Window ▸ Tool Sets / Layers Palette / Properties Inspector bring them back;
+    # turning the Ribbon off in Options ▸ Display leaves them shown.
+    "cadcraft": "            if inner.ui.show_ribbon {\n"
+    "                inner.ui.show_toolsets = false;\n"
+    "                inner.ui.show_palettes = false;\n"
+    "            }\n",
 }
 
 # WordCraft with its own settings store (see `wordcraft_settings`): `WordApp::with_settings` has

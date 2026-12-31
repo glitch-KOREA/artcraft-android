@@ -12,6 +12,7 @@ Extracted from lib/build-common.sh as part of modularization (issue #73).
 from pathlib import Path
 import os
 import re
+import subprocess
 import sys
 
 if len(sys.argv) < 4:
@@ -685,6 +686,30 @@ elif app == "cadcraft":
         '    }\n',
     ):
         fixed.append("crates/ui-egui/src/cmdline.rs (tap opens the soft keyboard)")
+
+    # Upstream PR #2704 ("feat(ui): opt-in Ribbon with a Home tab built from the Tool Sets") was
+    # written against a later main than the stable tag. patches/cadcraft-ribbon-2704.patch is the
+    # PR rebased onto v0.22.1: only lib.rs (the module list and the draw() call) and options.rs
+    # (parse/report/profile plumbing) needed new context, the rest applied unchanged. The Ribbon
+    # default is turned ON (종운: the two side panels are inconvenient) and the Android launcher
+    # hides the left Tool Sets and right Layers/Properties panels while the Ribbon is shown. Applied
+    # only while the v0.22.1 anchors are present; a newer stable tag that moved those lines is
+    # reported as a miss and the build carries on without it (never breaks the DWG fix).
+    ribbon_lib = read("crates/ui-egui/src/lib.rs")
+    if "pub mod ribbon;" not in ribbon_lib:
+        ribbon_patch = ROOT / "patches" / "cadcraft-ribbon-2704.patch"
+        if ribbon_lib and "pub mod quick;\npub mod save_changed;" in ribbon_lib and (src / ".git").exists() and ribbon_patch.is_file():
+            applied = subprocess.run(
+                ["git", "-C", str(src), "apply", "--whitespace=nowarn", str(ribbon_patch)],
+                capture_output=True,
+                text=True,
+            )
+            if applied.returncode == 0:
+                fixed.append("crates/ui-egui/src/ribbon.rs (PR #2704 Ribbon, default on)")
+            else:
+                MISSED_PATCHES.append(f"patches/cadcraft-ribbon-2704.patch: git apply failed: {applied.stderr.strip()[:200]!r}")
+        elif ribbon_lib:
+            MISSED_PATCHES.append("patches/cadcraft-ribbon-2704.patch: v0.22.1 lib.rs anchors absent")
 
 elif app == "gridcraft":
     # Expose GridCraft's Interface size control inside File > Options > General alongside the View
