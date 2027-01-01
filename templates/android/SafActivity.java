@@ -1606,11 +1606,11 @@ public final class __CLASS__ extends NativeActivity {
                     // hide the system one (CursorIcon::None). Android has no hide API, so point
                     // the system pointer at a 1x1 transparent bitmap; otherwise Android's fast
                     // hardware pointer races ahead of the app-drawn crosshair and looks like lag.
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return;
+                    // PointerIcon.create(Bitmap, float, float): public since API 24 (minSdk 28).
                     android.graphics.Bitmap blank = android.graphics.Bitmap.createBitmap(
                             1, 1, android.graphics.Bitmap.Config.ARGB_8888);
                     blank.eraseColor(0);
-                    icon = android.view.PointerIcon.load(blank, 0.0f, 0.0f);
+                    icon = android.view.PointerIcon.create(blank, 0.0f, 0.0f);
                 } else {
                     icon = android.view.PointerIcon.getSystemIcon(this, pointerIconType);
                 }
