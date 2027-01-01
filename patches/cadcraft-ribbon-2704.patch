@@ -372,7 +372,7 @@ index 0000000..93e5e0f
 +    }
 +}
 diff --git a/crates/ui-egui/src/context_menu.rs b/crates/ui-egui/src/context_menu.rs
-index d0a09d3..2d2fda8 100644
+index d0a09d3..14e7727 100644
 --- a/crates/ui-egui/src/context_menu.rs
 +++ b/crates/ui-egui/src/context_menu.rs
 @@ -1,7 +1,8 @@
@@ -401,16 +401,19 @@ index d0a09d3..2d2fda8 100644
          && !o.time_sensitive_right_click
          && mode == crate::options::IdleClick::Repeat
          && let Some(last) = app.session.last_command.clone()
-@@ -478,9 +482,18 @@ pub fn in_command(app: &mut CadApp, ui: &egui::Ui, inside: bool, right_clicked:
+@@ -478,9 +482,20 @@ pub fn in_command(app: &mut CadApp, ui: &egui::Ui, inside: bool, right_clicked:
      if !running {
          // Between commands a quick click is Enter too (as in AutoCAD): it runs the typed command,
          // or repeats the last one; held, it opens the shortcut menu. A grip with options keeps
 -        // its menu.
-+        // its menu. In the Classic style a right-click opens the shortcut menu (the edit and
-+        // Properties entries included), as the Ribbon style does, instead of repeating.
-         let something = !app.cmd.buffer.trim().is_empty() || app.session.last_command.is_some();
+-        let something = !app.cmd.buffer.trim().is_empty() || app.session.last_command.is_some();
 -        return timed && quick && inside && right_clicked && !app.canvas.snap_menu && app.canvas.grip_menu.is_none() && something;
-+        let classic = !app.ui.show_ribbon;
++        // its menu. In the Classic style a right-click opens the shortcut menu (the edit and
++        // Properties entries included), as the Ribbon style does, instead of repeating the last
++        // command; typed text is still entered as the Enter key does.
++        let typed = !app.cmd.buffer.trim().is_empty();
++        let something = typed || app.session.last_command.is_some();
++        let classic_menu = !app.ui.show_ribbon && !typed;
 +        return timed
 +            && quick
 +            && inside
@@ -418,7 +421,7 @@ index d0a09d3..2d2fda8 100644
 +            && !app.canvas.snap_menu
 +            && app.canvas.grip_menu.is_none()
 +            && something
-+            && !classic;
++            && !classic_menu;
      }
      let mut clicked = None;
      let popup = egui::Popup::new(popup_id, ctx, egui::PopupAnchor::PointerFixed, ui.layer_id())
@@ -2393,10 +2396,10 @@ index 5a50e1d..d1de1e8 100644
  mod selection_cycling;
  mod shared_controls;
 diff --git a/crates/ui-egui/tests/it/options_right_click.rs b/crates/ui-egui/tests/it/options_right_click.rs
-index 3c95b7a..d49dfea 100644
+index 3c95b7a..001ab95 100644
 --- a/crates/ui-egui/tests/it/options_right_click.rs
 +++ b/crates/ui-egui/tests/it/options_right_click.rs
-@@ -235,3 +235,31 @@ fn the_customization_window_sets_every_mode() {
+@@ -235,3 +235,42 @@ fn the_customization_window_sets_every_mode() {
      assert!(h.query_by_label("Longer click duration:").is_none());
      assert_eq!(h.state().ui.dialog.as_deref(), Some("options:preferences"));
  }
@@ -2418,6 +2421,17 @@ index 3c95b7a..d49dfea 100644
 +    assert!(!classic.session.prompting(), "the last command is not repeated: {}", classic.session.prompt_text());
 +    assert!(text.contains("Repeat CIRCLE"), "the shortcut menu opens:\n{text}");
 +    assert!(text.contains("Options"), "the menu carries its entries:\n{text}");
++
++    // What was typed on the command line is still entered by a right-click in the Classic style.
++    let ctx = egui::Context::default();
++    cadcraft_ui_egui::framework::install_headless(&ctx);
++    let mut typed = app();
++    typed.cmdline("circle 0,0 5");
++    typed.set_interface_style(true);
++    frame(&mut typed, &ctx, Vec::new(), 0.0);
++    typed.cmd.buffer = "rectang".into();
++    right_click(&mut typed, &ctx, 0.1, 0.05);
++    assert_eq!(typed.session.running.as_ref().map(|r| r.id.as_str()), Some("rectang"), "the typed RECTANG starts: {}", typed.session.prompt_text());
 +
 +    let ctx = egui::Context::default();
 +    cadcraft_ui_egui::framework::install_headless(&ctx);
