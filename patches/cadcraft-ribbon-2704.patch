@@ -140,25 +140,34 @@ index 15d2dfd..eb342e1 100644
  fn viewports_freezing_hidden(app: &mut CadApp) -> (String, String) {
 diff --git a/crates/ui-egui/src/classic.rs b/crates/ui-egui/src/classic.rs
 new file mode 100644
-index 0000000..59fa8c8
+index 0000000..b5c42c5
 --- /dev/null
 +++ b/crates/ui-egui/src/classic.rs
-@@ -0,0 +1,624 @@
+@@ -0,0 +1,841 @@
 +//! The AutoCAD 2008 Classic style: two rows of 26 dp toolbar icons (32 dp rows, 68 dp in all)
 +//! under the menu bar instead of the Ribbon and the left Tool Sets column, as AutoCAD 2008's
-+//! AutoCAD Classic workspace has. The first row is the Standard + Layers group followed by the
-+//! fixed Properties toolbar (color, linetype) and current-layer drop-down; the second row is the
-+//! Draw, Modify and Annotation (dimension, text) groups. A "Ribbon" button at the right of the
-+//! first row switches back to the Ribbon style.
++//! AutoCAD Classic workspace has. The first row is the Standard + Layers group, the Properties
++//! toolbar group (colour and linetype drop-downs) and the current-layer drop-down; the second row
++//! is the Draw, Modify and Annotation (dimension, text) groups. A "Ribbon" button at the right of
++//! the first row switches back to the Ribbon style — the only fixed control.
 +//!
-+//! Each movable group (Standard+Layers, Draw, Modify, Annotation) is carried as a whole: rest a
-+//! finger (or the pointer) on any of its icons for [`LONG_PRESS`] seconds and drag — the group
-+//! wears an accent ring and a line shows where it will land among the groups of either row, and
-+//! releasing there moves it to that place, pushing the groups behind it along
-+//! ([`UiState::classic_toolbar_order`], saved in `profile.json` as `classicToolbarOrder`). A tap
-+//! or click still runs the tool (with its hover tooltip), and a quick drag across a row still
-+//! scrolls it. The Properties and current-layer controls and the Ribbon switch are fixed parts of
-+//! the rows and cannot be dragged or dropped onto.
++//! Each movable group (Standard+Layers, Properties, Current layer, Draw, Modify, Annotation) is
++//! carried as a whole: rest a finger (or the pointer) on any of its icons or controls for
++//! [`LONG_PRESS`] seconds and drag — the group wears an accent ring and a line shows where it will
++//! land among the groups of either row, and releasing there moves it to that place, pushing the
++//! groups behind it along ([`UiState::classic_toolbar_order`], saved in `profile.json` as
++//! `classicToolbarOrder`). A tap or click still runs the tool (with its hover tooltip) or opens
++//! its drop-down, and a quick drag across a row still scrolls it. The Ribbon switch is fixed and
++//! cannot be dragged or dropped onto. A profile saved before the Properties and layer drop-down
++//! groups existed gets them back in the first row after its saved groups.
++//!
++//! Floating palette windows (Layers, Properties, Blocks, External References — the same
++//! [`crate::ribbon::DOCKABLE`] list the Ribbon takes) also dock into the Classic toolbars: drag
++//! one onto the toolbar rows and it closes; the palette is drawn as a compact panel in a band
++//! under the two rows ([`UiState::ribbon_docked_panels`], the same `ribbonDockedPanels` the
++//! Ribbon uses, so a palette docked in one style is docked in the other). Its × or dragging it
++//! out of the toolbar floats it as a window again, and dragging it along the band moves it among
++//! the docked palettes (`ribbonPanelOrder`).
 +
 +use std::time::Duration;
 +
@@ -167,8 +176,10 @@ index 0000000..59fa8c8
 +use serde::{Deserialize, Serialize};
 +
 +use crate::CadApp;
++use crate::docking::Panel;
 +use crate::icons::{self, Icon};
 +use crate::palettes::{self, LAYER_TOOLS, Tool};
++use crate::ribbon;
 +use crate::theme::Tokens;
 +
 +/// The Classic toolbar icon size and row height: 26 dp icons (their touch target as well) in two
@@ -183,6 +194,8 @@ index 0000000..59fa8c8
 +const ICON_GAP: f32 = 2.0;
 +/// Width of the current-layer drop-down in the first row.
 +const LAYER_COMBO_W: f32 = 140.0;
++/// Padding above and below the band of palettes docked in the Classic toolbars.
++const DOCK_PAD: f32 = 3.0;
 +/// How long a finger (or the pointer) rests on an icon before the drag carries its whole group
 +/// instead of scrolling the row.
 +pub(crate) const LONG_PRESS: f64 = 0.7;
@@ -267,18 +280,23 @@ index 0000000..59fa8c8
 +
 +/// The id of the Standard + Layers toolbar group (`STANDARD` icons then `LAYER_BUTTONS`).
 +pub const GROUP_STANDARD: &str = "standard";
++/// The id of the Properties toolbar group: the colour and linetype drop-downs.
++pub const GROUP_PROPS: &str = "props";
++/// The id of the Current layer toolbar group: the current-layer drop-down.
++pub const GROUP_LAYER_COMBO: &str = "layerCombo";
 +/// The id of the Draw toolbar group.
 +pub const GROUP_DRAW: &str = "draw";
 +/// The id of the Modify toolbar group.
 +pub const GROUP_MODIFY: &str = "modify";
 +/// The id of the Annotation toolbar group.
 +pub const GROUP_ANNOTATE: &str = "annotate";
-+/// Every movable Classic toolbar group: Standard+Layers, Draw, Modify, Annotation.
-+pub const GROUPS: [&str; 4] = [GROUP_STANDARD, GROUP_DRAW, GROUP_MODIFY, GROUP_ANNOTATE];
++/// Every movable Classic toolbar group: Standard+Layers, Properties, Current layer, Draw, Modify
++/// and Annotation.
++pub const GROUPS: [&str; 6] = [GROUP_STANDARD, GROUP_PROPS, GROUP_LAYER_COMBO, GROUP_DRAW, GROUP_MODIFY, GROUP_ANNOTATE];
 +
 +/// The Classic style's movable toolbar groups in its two rows, left to right. The ids are
 +/// [`GROUPS`]; saved in `profile.json` as `classicToolbarOrder`
-+/// (`{"row1": ["standard"], "row2": ["draw", "modify", "annotate"]}`).
++/// (`{"row1": ["standard", "props", "layerCombo"], "row2": ["draw", "modify", "annotate"]}`).
 +#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 +#[serde(default, rename_all = "camelCase")]
 +pub struct ToolbarOrder {
@@ -286,18 +304,30 @@ index 0000000..59fa8c8
 +    pub row2: Vec<String>,
 +}
 +
-+/// The default group arrangement: Standard+Layers in the first row; Draw, Modify and Annotation
-+/// in the second.
++/// The row a group goes back to when the saved order does not name it: the first row for
++/// Standard+Layers, the Properties toolbar and the layer drop-down; the second for Draw, Modify
++/// and Annotation.
++fn default_row(id: &str) -> usize {
++    match id {
++        GROUP_STANDARD | GROUP_PROPS | GROUP_LAYER_COMBO => 0,
++        _ => 1,
++    }
++}
++
++/// The default group arrangement: Standard+Layers, Properties and Current layer in the first row;
++/// Draw, Modify and Annotation in the second.
 +pub fn default_order() -> ToolbarOrder {
 +    ToolbarOrder {
-+        row1: vec![GROUP_STANDARD.to_string()],
++        row1: vec![GROUP_STANDARD.to_string(), GROUP_PROPS.to_string(), GROUP_LAYER_COMBO.to_string()],
 +        row2: vec![GROUP_DRAW.to_string(), GROUP_MODIFY.to_string(), GROUP_ANNOTATE.to_string()],
 +    }
 +}
 +
 +/// The saved order as the toolbar draws it: unknown or repeated ids (across both rows) are
 +/// dropped, and a group neither row names goes back to its default row (after the groups named
-+/// there). A row left empty stays empty: every group moved to the other row is kept there.
++/// there). A row left empty stays empty: every group moved to the other row is kept there. A
++/// profile saved before the Properties and layer drop-down groups existed gets them appended to
++/// the first row this way.
 +pub fn resolved_order(saved: &ToolbarOrder) -> ToolbarOrder {
 +    let mut seen: Vec<&str> = Vec::new();
 +    let mut out = ToolbarOrder::default();
@@ -313,7 +343,7 @@ index 0000000..59fa8c8
 +    }
 +    for id in GROUPS {
 +        if !seen.contains(&id) {
-+            if id == GROUP_STANDARD {
++            if default_row(id) == 0 {
 +                out.row1.push(id.to_string());
 +            } else {
 +                out.row2.push(id.to_string());
@@ -343,7 +373,8 @@ index 0000000..59fa8c8
 +    Ok(resolved_order(&order))
 +}
 +
-+/// The icons of the movable group `id`, left to right.
++/// The icons of the movable group `id`, left to right. The Properties toolbar and the current
++/// layer drop-down are controls rather than icon lists, so they have no tool entries.
 +pub fn group_tools(id: &str) -> Vec<Tool> {
 +    match id {
 +        GROUP_STANDARD => STANDARD.iter().copied().chain(LAYER_BUTTONS.iter().filter_map(|i| LAYER_TOOLS.get(*i).copied())).collect(),
@@ -352,6 +383,13 @@ index 0000000..59fa8c8
 +        GROUP_ANNOTATE => ANNOTATE.to_vec(),
 +        _ => Vec::new(),
 +    }
++}
++
++/// The palettes docked in the Classic toolbars, in the Ribbon's panel order with the docked
++/// palettes only (`ribbonPanelOrder` applied by [`ribbon::resolved_panel_order`]), so a palette
++/// docked in the Classic toolbars sits where the Ribbon would show it too.
++pub(crate) fn docked_order(saved_panel_order: &[String], docked: &[Panel]) -> Vec<String> {
++    ribbon::resolved_panel_order(saved_panel_order, docked).into_iter().filter(|id| ribbon::dockable_panel(id).is_some()).collect()
 +}
 +
 +/// The Classic toolbar's long-press group drag state, carried between frames (not saved).
@@ -370,22 +408,38 @@ index 0000000..59fa8c8
 +    }
 +}
 +
-+/// The rect one movable group's icons cover this pass, or `None` for a group with no tools.
-+fn toolbar_group(ui: &mut egui::Ui, id: &str, clicked: &mut Option<String>) -> Option<Rect> {
-+    let mut bounds: Option<Rect> = None;
-+    for (icon, cmd, tip) in group_tools(id) {
-+        ui.add_enabled_ui(palettes::command_known(cmd), |ui| {
-+            let resp = icons::button(ui, icon, ICON, tip, false);
-+            bounds = Some(match bounds {
-+                Some(b) => b.union(resp.rect),
-+                None => resp.rect,
-+            });
-+            if resp.clicked() {
-+                *clicked = Some(cmd.to_string());
++/// The rect one movable group takes this pass: the icons of Standard+Layers, Draw, Modify and
++/// Annotation, the Properties toolbar (colour and linetype drop-downs) or the current-layer
++/// drop-down. A click on an icon starts its command; the control groups work only while no group
++/// is carried (`controls_enabled`), so a long press that starts a group drag does not also open
++/// their drop-down menus on release.
++fn toolbar_group(app: &mut CadApp, ui: &mut egui::Ui, id: &str, clicked: &mut Option<String>, controls_enabled: bool) -> Option<Rect> {
++    match id {
++        GROUP_PROPS => Some(
++            ui.add_enabled_ui(controls_enabled, |ui| ui.scope(|ui| palettes::properties_toolbar(app, ui, ROW_H - 2.0, false)).response.rect)
++                .inner,
++        ),
++        GROUP_LAYER_COMBO => Some(
++            ui.add_enabled_ui(controls_enabled, |ui| ui.scope(|ui| palettes::current_layer_combo(app, ui, LAYER_COMBO_W, ROW_H - 2.0)).response.rect)
++                .inner,
++        ),
++        _ => {
++            let mut bounds: Option<Rect> = None;
++            for (icon, cmd, tip) in group_tools(id) {
++                ui.add_enabled_ui(palettes::command_known(cmd), |ui| {
++                    let resp = icons::button(ui, icon, ICON, tip, false);
++                    bounds = Some(match bounds {
++                        Some(b) => b.union(resp.rect),
++                        None => resp.rect,
++                    });
++                    if resp.clicked() {
++                        *clicked = Some(cmd.to_string());
++                    }
++                });
 +            }
-+        });
++            bounds
++        }
 +    }
-+    bounds
 +}
 +
 +/// A thin vertical line between toolbar groups; returns the rect it took.
@@ -403,20 +457,18 @@ index 0000000..59fa8c8
 +
 +/// Where dropping the carried group `dragging` at `ptr` lands: the row, the insertion index among
 +/// that row's other groups and the x of the insertion line. `None` over empty space (outside the
-+/// rows) or a fixed control (the Properties toolbar, layer drop-down, Ribbon switch) — a drop
++/// rows) or the fixed Ribbon switch at the right of row 1 (row 1's band stops before it) — a drop
 +/// there leaves the order as it was.
 +fn drop_target(
 +    rects: &[(String, usize, Rect)],
 +    row1_band: Rect,
 +    row2_band: Rect,
-+    fixed_left: f32,
 +    ptr: egui::Pos2,
 +    dragging: &str,
 +) -> Option<(usize, usize, f32)> {
-+    let row1_zone = row1_band.right().min(fixed_left);
-+    let (row, band) = if row1_band.contains(ptr) && ptr.x >= row1_band.left() && ptr.x < row1_zone {
++    let (row, band) = if row1_band.contains(ptr) {
 +        (0usize, row1_band)
-+    } else if row2_band.contains(ptr) && ptr.x >= row2_band.left() && ptr.x <= row2_band.right() {
++    } else if row2_band.contains(ptr) {
 +        (1usize, row2_band)
 +    } else {
 +        return None;
@@ -453,7 +505,8 @@ index 0000000..59fa8c8
 +    Some(resolved_order(&next))
 +}
 +
-+/// Draw the Classic style's two icon toolbar rows as a top panel under the menu bar.
++/// Draw the Classic style's two icon toolbar rows as a top panel under the menu bar, with the
++/// band of palettes docked in the toolbars under them.
 +pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
 +    let t = Tokens::get();
 +    let order = resolved_order(&app.ui.classic_toolbar_order);
@@ -464,9 +517,13 @@ index 0000000..59fa8c8
 +    let mut group_rects: Vec<(String, usize, Rect)> = Vec::new();
 +    let mut row1_band = Rect::NOTHING;
 +    let mut row2_band = Rect::NOTHING;
-+    // Where the fixed Properties controls begin in the first row (left of that is the row's
-+    // movable zone; the fixed controls are not drop targets).
-+    let mut fixed_left = f32::INFINITY;
++    // The palettes docked in the Classic toolbars: their compact panels in a band under the two
++    // rows, in the Ribbon's panel order.
++    let docked: Vec<Panel> = app.ui.ribbon_docked_panels.iter().filter_map(|id| ribbon::dockable_panel(id)).collect();
++    let docked_order = docked_order(&app.ui.ribbon_panel_order, &docked);
++    let dock_h = if docked_order.is_empty() { 0.0 } else { ribbon::DOCKED_H + DOCK_PAD * 2.0 };
++    let mut dock_rects: Vec<(String, Rect)> = Vec::new();
++    let mut undock: Option<Panel> = None;
 +    // While a group is carried the rows do not drag-scroll: the pointer moves the group instead.
 +    let scroll_source = if drag_active {
 +        ScrollSource { drag: DragScroll::Never, ..ScrollSource::default() }
@@ -474,13 +531,14 @@ index 0000000..59fa8c8
 +        ScrollSource::default()
 +    };
 +    egui::Panel::top("cc_classic_toolbars")
-+        .exact_size(total_height())
++        .exact_size(total_height() + dock_h)
 +        .resizable(false)
 +        .frame(egui::Frame::NONE.fill(t.chrome))
 +        .show(ui, |ui| {
 +            let r = ui.max_rect();
-+            // First row: the groups in row 1, then the fixed Properties controls and the
-+            // current-layer drop-down — scrolled left of the Ribbon switch.
++            // Where a dragged palette window is dropped to dock into the Classic toolbars.
++            app.ui.classic_rect = Some(r);
++            // First row: the groups in row 1, scrolled left of the Ribbon switch.
 +            let row1 = Rect::from_min_size(pos2(r.left(), r.top() + 1.0), vec2((r.width() - SWITCH_W).max(0.0), ROW_H));
 +            row1_band = row1;
 +            ui.scope_builder(egui::UiBuilder::new().max_rect(row1), |ui| {
@@ -492,22 +550,17 @@ index 0000000..59fa8c8
 +                        ui.horizontal(|ui| {
 +                            ui.spacing_mut().item_spacing = vec2(ICON_GAP, 0.0);
 +                            for (i, id) in order.row1.iter().enumerate() {
-+                                if let Some(rect) = toolbar_group(ui, id, &mut clicked) {
++                                if let Some(rect) = toolbar_group(app, ui, id, &mut clicked, !drag_active) {
 +                                    group_rects.push((id.clone(), 0, rect));
 +                                }
 +                                if i + 1 < order.row1.len() {
 +                                    separator(ui);
 +                                }
 +                            }
-+                            let sep = separator(ui);
-+                            fixed_left = sep.left();
-+                            palettes::properties_toolbar(app, ui, ROW_H - 2.0, false);
-+                            separator(ui);
-+                            palettes::current_layer_combo(app, ui, LAYER_COMBO_W, ROW_H - 2.0);
 +                        });
 +                    });
 +            });
-+            // The Ribbon switch at the right of the first row.
++            // The Ribbon switch at the right of the first row: the one fixed control.
 +            let sr = Rect::from_min_size(pos2(r.right() - SWITCH_W + 2.0, r.top() + 1.0), vec2(SWITCH_W - 4.0, ROW_H));
 +            let resp = ui.interact(sr, ui.scope_id().with("classic_to_ribbon"), Sense::click());
 +            ui.painter().rect_filled(sr, 3.0, if resp.hovered() { t.tab_active } else { t.chrome });
@@ -530,7 +583,7 @@ index 0000000..59fa8c8
 +                        ui.horizontal(|ui| {
 +                            ui.spacing_mut().item_spacing = vec2(ICON_GAP, 0.0);
 +                            for (i, id) in order.row2.iter().enumerate() {
-+                                if let Some(rect) = toolbar_group(ui, id, &mut clicked) {
++                                if let Some(rect) = toolbar_group(app, ui, id, &mut clicked, !drag_active) {
 +                                    group_rects.push((id.clone(), 1, rect));
 +                                }
 +                                if i + 1 < order.row2.len() {
@@ -540,6 +593,35 @@ index 0000000..59fa8c8
 +                        });
 +                    });
 +            });
++            // The palettes docked in the Classic toolbars: one compact panel each under the rows.
++            if !docked_order.is_empty() {
++                let band = Rect::from_min_size(pos2(r.left(), r.top() + total_height()), vec2(r.width(), dock_h));
++                ui.scope_builder(egui::UiBuilder::new().max_rect(band), |ui| {
++                    egui::ScrollArea::horizontal()
++                        .id_salt("classic_docked")
++                        .scroll_source(scroll_source)
++                        .auto_shrink([false, false])
++                        .show(ui, |ui| {
++                            ui.horizontal(|ui| {
++                                ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
++                                for (i, id) in docked_order.iter().enumerate() {
++                                    let Some(panel) = ribbon::dockable_panel(id) else { continue };
++                                    if i > 0 {
++                                        let (line, _) = ui.allocate_exact_size(vec2(1.0, ribbon::DOCKED_H), Sense::hover());
++                                        ui.painter().vline(line.center().x, line.y_range(), Stroke::new(1.0, t.border));
++                                    }
++                                    ui.add_space(6.0);
++                                    let (rect, floated) = ribbon::docked_palette_panel(app, ui, panel);
++                                    if let Some(panel) = floated {
++                                        undock = Some(panel);
++                                    }
++                                    dock_rects.push((id.clone(), rect));
++                                    ui.add_space(6.0);
++                                }
++                            });
++                        });
++                });
++            }
 +        });
 +
 +    // A click while a group is being carried (or released after the long press) belongs to the
@@ -559,8 +641,58 @@ index 0000000..59fa8c8
 +            i.pointer.any_released(),
 +        )
 +    });
++
++    // A palette docked in the Classic toolbars carried by the pointer: dropping it over the
++    // Classic toolbar moves it among the docked palettes; dropping it outside the toolbar floats
++    // it as a window again.
++    let mut reorder: Option<(String, usize)> = None;
++    let mut drag_out: Option<(String, egui::Pos2)> = None;
++    if let Some(id) = egui::DragAndDrop::payload::<ribbon::PanelDrag>(ui.ctx()).map(|drag| drag.0.clone()) {
++        if let (Some(ptr), Some(r)) = (pointer, app.ui.classic_rect) {
++            let fp = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("cc_classic_dock_drag")));
++            if let Some((_, rect)) = dock_rects.iter().find(|(kept, _)| *kept == id) {
++                fp.rect_stroke(*rect, 3.0, Stroke::new(2.0, t.accent), egui::StrokeKind::Outside);
++            }
++            if r.contains(ptr) && !dock_rects.is_empty() {
++                let at = ribbon::insertion_index(&dock_rects, ptr.x);
++                let line_x = if at < dock_rects.len() {
++                    dock_rects[at].1.left() - 2.0
++                } else {
++                    dock_rects[dock_rects.len() - 1].1.right() + 2.0
++                };
++                let top = dock_rects.iter().map(|(_, rect)| rect.top()).fold(f32::INFINITY, f32::min) - 2.0;
++                let bottom = dock_rects.iter().map(|(_, rect)| rect.bottom()).fold(f32::NEG_INFINITY, f32::max) + 2.0;
++                fp.vline(line_x, egui::Rangef::new(top, bottom), Stroke::new(3.0, t.accent));
++                fp.text(
++                    pos2(r.center().x, r.bottom() - 8.0),
++                    egui::Align2::CENTER_CENTER,
++                    crate::tl!("Drop here to move it"),
++                    egui::FontId::proportional(12.0),
++                    t.accent,
++                );
++                if released {
++                    reorder = Some((id, at));
++                    egui::DragAndDrop::clear_payload(ui.ctx());
++                }
++            } else {
++                fp.text(
++                    pos2(ptr.x + 12.0, ptr.y + 14.0),
++                    egui::Align2::LEFT_CENTER,
++                    crate::tl!("Drop outside the toolbar to float the palette"),
++                    egui::FontId::proportional(12.0),
++                    t.accent,
++                );
++                if released {
++                    drag_out = Some((id, ptr));
++                    egui::DragAndDrop::clear_payload(ui.ctx());
++                }
++            }
++            ui.ctx().request_repaint();
++        }
++    }
++
 +    if let Some((id, _source_row)) = app.classic_drag.active.clone() {
-+        let target = pointer.and_then(|ptr| drop_target(&group_rects, row1_band, row2_band, fixed_left, ptr, &id));
++        let target = pointer.and_then(|ptr| drop_target(&group_rects, row1_band, row2_band, ptr, &id));
 +        if let Some((row, index, line_x)) = target {
 +            let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("cc_classic_drag")));
 +            if let Some((_, _, rect)) = group_rects.iter().find(|(group, _, _)| *group == id) {
@@ -575,7 +707,7 @@ index 0000000..59fa8c8
 +                app.classic_drag.active = None;
 +            }
 +        } else if released || !down {
-+            // Released over empty space or a fixed control: the order stays as it was.
++            // Released over empty space or the fixed Ribbon switch: the order stays as it was.
 +            app.classic_drag.active = None;
 +        }
 +        ui.ctx().request_repaint();
@@ -604,6 +736,36 @@ index 0000000..59fa8c8
 +        }
 +    } else {
 +        app.classic_drag.press = None;
++    }
++
++    // Move a palette docked in the Classic toolbars among the docked palettes: the docked list
++    // and the Ribbon's panel order move together, so the Ribbon shows the same order.
++    if let Some((id, at)) = reorder {
++        if let Some(next_docked) = ribbon::reordered_panels(&docked_order, &id, at) {
++            if !app.ui.ribbon_panel_order.is_empty() {
++                let full = ribbon::resolved_panel_order(&app.ui.ribbon_panel_order, &docked);
++                let mut next = next_docked.iter();
++                app.ui.ribbon_panel_order = full
++                    .into_iter()
++                    .map(|panel_id| {
++                        if ribbon::dockable_panel(&panel_id).is_some() {
++                            next.next().cloned().unwrap_or(panel_id)
++                        } else {
++                            panel_id
++                        }
++                    })
++                    .collect();
++            }
++            app.ui.ribbon_docked_panels = next_docked;
++        }
++    }
++    if let Some(panel) = undock {
++        ribbon::float_palette(app, ui.ctx(), panel, None);
++    }
++    if let Some((id, ptr)) = drag_out {
++        if let Some(panel) = ribbon::dockable_panel(&id) {
++            ribbon::float_palette(app, ui.ctx(), panel, Some(ptr));
++        }
 +    }
 +
 +    if to_ribbon {
@@ -642,16 +804,19 @@ index 0000000..59fa8c8
 +    }
 +
 +    #[test]
-+    fn the_default_groups_put_standard_layers_first_and_draw_modify_annotate_second() {
++    fn the_default_groups_put_standard_props_layers_first_and_draw_modify_annotate_second() {
 +        let order = resolved_order(&ToolbarOrder::default());
 +        assert_eq!(order, default_order());
-+        assert_eq!(order.row1, ["standard"]);
++        assert_eq!(order.row1, ["standard", "props", "layerCombo"]);
 +        assert_eq!(order.row2, ["draw", "modify", "annotate"]);
-+        // The group sizes: Standard + the five Layers tools; Draw, Modify and Annotation whole.
++        // The group sizes: Standard + the five Layers tools; Draw, Modify and Annotation whole;
++        // the Properties toolbar and the layer drop-down are controls, not icon lists.
 +        assert_eq!(group_tools(GROUP_STANDARD).len(), STANDARD.len() + LAYER_BUTTONS.len());
 +        assert_eq!(group_tools(GROUP_DRAW).len(), DRAW.len());
 +        assert_eq!(group_tools(GROUP_MODIFY).len(), MODIFY.len());
 +        assert_eq!(group_tools(GROUP_ANNOTATE).len(), ANNOTATE.len());
++        assert!(group_tools(GROUP_PROPS).is_empty());
++        assert!(group_tools(GROUP_LAYER_COMBO).is_empty());
 +        assert!(group_tools("nope").is_empty());
 +    }
 +
@@ -675,15 +840,39 @@ index 0000000..59fa8c8
 +            row2: vec!["standard".into(), "modify".into(), "nope".into()],
 +        };
 +        let order = resolved_order(&saved);
-+        assert_eq!(order.row1, ["draw"]);
-+        assert_eq!(order.row2, ["standard", "modify", "annotate"], "the missing Annotation group goes back to row 2");
++        // The groups neither row names go back to their default rows: Annotation to row 2;
++        // Properties and the layer drop-down to row 1 after Draw.
++        assert_eq!(order.row1, ["draw", "props", "layerCombo"]);
++        assert_eq!(order.row2, ["standard", "modify", "annotate"]);
 +        // A row emptied on purpose stays empty when every group lives in the other row.
 +        let all_in_row2 = ToolbarOrder { row1: vec![], row2: GROUPS.iter().map(|g| g.to_string()).collect() };
 +        assert_eq!(resolved_order(&all_in_row2), all_in_row2);
 +        // A group named twice stays in the first row that named it.
 +        let twice = ToolbarOrder { row1: vec!["draw".into()], row2: vec!["draw".into(), "standard".into()] };
-+        assert_eq!(resolved_order(&twice).row1, ["draw"]);
++        assert_eq!(resolved_order(&twice).row1, ["draw", "props", "layerCombo"]);
 +        assert_eq!(resolved_order(&twice).row2, ["standard", "modify", "annotate"]);
++    }
++
++    #[test]
++    fn an_older_saved_order_gains_the_properties_and_layer_drop_down_groups_in_row_1() {
++        // A profile saved before the Properties toolbar and the layer drop-down were movable
++        // groups: they come back in their default place, after the saved row 1, without losing
++        // the user's arrangement.
++        let old = ToolbarOrder {
++            row1: vec!["standard".into()],
++            row2: vec!["draw".into(), "modify".into(), "annotate".into()],
++        };
++        assert_eq!(resolved_order(&old), default_order());
++        let old_moved = ToolbarOrder {
++            row1: vec!["draw".into(), "standard".into()],
++            row2: vec!["modify".into(), "annotate".into()],
++        };
++        let order = resolved_order(&old_moved);
++        assert_eq!(order.row1, ["draw", "standard", "props", "layerCombo"]);
++        assert_eq!(order.row2, ["modify", "annotate"]);
++        // And a saved order without them parses the same way.
++        let parsed = parse_order(&serde_json::json!({ "row1": ["standard"], "row2": ["draw", "modify", "annotate"] })).unwrap();
++        assert_eq!(parsed, default_order());
 +    }
 +
 +    #[test]
@@ -691,19 +880,25 @@ index 0000000..59fa8c8
 +        let order = default_order();
 +        // Within row 2: Draw dropped between Modify and Annotate (index 1 among the others).
 +        let moved = moved_order(&order, "draw", 1, 1).unwrap();
-+        assert_eq!(moved.row1, ["standard"]);
++        assert_eq!(moved.row1, ["standard", "props", "layerCombo"]);
 +        assert_eq!(moved.row2, ["modify", "draw", "annotate"]);
 +        // Dropping a group where it already is changes nothing.
 +        assert!(moved_order(&order, "draw", 1, 0).is_none());
 +        assert!(moved_order(&order, "annotate", 1, 2).is_none());
 +        assert!(moved_order(&order, "standard", 0, 0).is_none());
++        assert!(moved_order(&order, "props", 0, 1).is_none());
++        assert!(moved_order(&order, "layerCombo", 0, 2).is_none());
 +        // Across rows: Draw carried up before Standard lands in row 1 and row 2 closes up.
 +        let up = moved_order(&order, "draw", 0, 0).unwrap();
-+        assert_eq!(up.row1, ["draw", "standard"]);
++        assert_eq!(up.row1, ["draw", "standard", "props", "layerCombo"]);
 +        assert_eq!(up.row2, ["modify", "annotate"]);
-+        // And Standard carried down to the end of row 2 leaves row 1 empty.
++        // The Properties toolbar dropped into row 2 between Modify and Annotate (index 2).
++        let props = moved_order(&order, "props", 1, 2).unwrap();
++        assert_eq!(props.row1, ["standard", "layerCombo"]);
++        assert_eq!(props.row2, ["draw", "modify", "props", "annotate"]);
++        // And Standard carried down to the end of row 2 leaves row 1 with the controls.
 +        let down = moved_order(&order, "standard", 1, 3).unwrap();
-+        assert!(down.row1.is_empty());
++        assert_eq!(down.row1, ["props", "layerCombo"]);
 +        assert_eq!(down.row2, ["draw", "modify", "annotate", "standard"]);
 +        assert!(moved_order(&order, "not.a.group", 0, 0).is_none());
 +    }
@@ -711,13 +906,13 @@ index 0000000..59fa8c8
 +    #[test]
 +    fn the_order_parses_from_the_profile_form_and_root_bad_entries() {
 +        let parsed = parse_order(&serde_json::json!({ "row1": ["modify", 3, "modify"], "row2": ["standard", "nope"] })).unwrap();
-+        assert_eq!(parsed.row1, ["modify"]);
++        assert_eq!(parsed.row1, ["modify", "props", "layerCombo"]);
 +        assert_eq!(parsed.row2, ["standard", "draw", "annotate"]);
 +        assert!(parse_order(&serde_json::json!("standard")).is_err());
 +        assert!(parse_order(&serde_json::json!({ "row1": "standard" })).is_err());
-+        // A missing row is empty; every group comes back.
++        // A missing row is empty; every group comes back in its default row.
 +        let partial = parse_order(&serde_json::json!({ "row2": ["draw"] })).unwrap();
-+        assert_eq!(partial.row1, ["standard"]);
++        assert_eq!(partial.row1, ["standard", "props", "layerCombo"]);
 +        assert_eq!(partial.row2, ["draw", "modify", "annotate"]);
 +    }
 +
@@ -727,8 +922,11 @@ index 0000000..59fa8c8
 +        let r = app
 +            .run("options", serde_json::json!({"classicToolbarOrder": {"row1": [], "row2": ["standard", 3, "draw", "draw", "modify", "annotate"]}}))
 +            .unwrap();
-+        assert_eq!(r["classicToolbarOrder"], serde_json::json!({"row1": [], "row2": ["standard", "draw", "modify", "annotate"]}));
-+        assert!(app.ui.classic_toolbar_order.row1.is_empty());
++        assert_eq!(
++            r["classicToolbarOrder"],
++            serde_json::json!({"row1": ["props", "layerCombo"], "row2": ["standard", "draw", "modify", "annotate"]})
++        );
++        assert_eq!(app.ui.classic_toolbar_order.row1, ["props", "layerCombo"]);
 +        assert_eq!(app.ui.classic_toolbar_order.row2, ["standard", "draw", "modify", "annotate"]);
 +        // Saved in profile.json and restored after a restart.
 +        let saved: serde_json::Value = serde_json::from_str(&app.profile_json()).unwrap();
@@ -743,29 +941,48 @@ index 0000000..59fa8c8
 +        // Malformed forms are refused, a missing row is empty and unknown ids are dropped.
 +        assert!(app.run("options", serde_json::json!({"classicToolbarOrder": "standard"})).is_err());
 +        let partial = app.run("options", serde_json::json!({"classicToolbarOrder": {"row1": ["modify", "nope"]}})).unwrap();
-+        assert_eq!(partial["classicToolbarOrder"], serde_json::json!({"row1": ["modify"], "row2": ["standard", "draw", "annotate"]}));
++        assert_eq!(
++            partial["classicToolbarOrder"],
++            serde_json::json!({"row1": ["modify", "standard", "props", "layerCombo"], "row2": ["draw", "annotate"]})
++        );
 +    }
 +
 +    #[test]
-+    fn drop_targets_are_the_group_rows_only_never_the_fixed_controls_or_empty_space() {
++    fn drop_targets_are_the_group_rows_only_never_the_fixed_switch_or_empty_space() {
 +        let rect = |x: f32, w: f32| Rect::from_min_size(pos2(x, 10.0), vec2(w, 26.0));
 +        let rects = vec![
-+            ("standard".to_string(), 0, rect(10.0, 60.0)),
++            ("standard".to_string(), 0, rect(12.0, 60.0)),
++            ("props".to_string(), 0, rect(74.0, 100.0)),
++            ("layerCombo".to_string(), 0, rect(176.0, 140.0)),
 +            ("draw".to_string(), 1, rect(10.0, 60.0)),
 +            ("modify".to_string(), 1, rect(70.0, 60.0)),
 +        ];
-+        let row1 = Rect::from_min_size(pos2(0.0, 8.0), vec2(400.0, 32.0));
++        // Row 1's band stops before the fixed Ribbon switch.
++        let row1 = Rect::from_min_size(pos2(0.0, 8.0), vec2(300.0, 32.0));
 +        let row2 = Rect::from_min_size(pos2(0.0, 42.0), vec2(470.0, 32.0));
-+        // Left of Standard's middle in row 1 goes before it (row 1 has no other group).
-+        assert_eq!(drop_target(&rects, row1, row2, 200.0, pos2(5.0, 20.0), "draw"), Some((0, 0, 8.0)));
-+        // Row 2: between Draw and Modify (left half of Modify) goes at index 1 among Draw+Modify.
-+        assert_eq!(drop_target(&rects, row1, row2, 200.0, pos2(80.0, 55.0), "standard"), Some((1, 1, 68.0)));
-+        // Right of Modify's middle goes to the end.
-+        assert_eq!(drop_target(&rects, row1, row2, 200.0, pos2(200.0, 55.0), "standard"), Some((1, 2, 132.0)));
-+        // Over the fixed Properties controls (row 1 right of the fixed block) is no target.
-+        assert_eq!(drop_target(&rects, row1, row2, 200.0, pos2(250.0, 20.0), "draw"), None);
++        // Properties carried to the left of Standard's middle lands before it (row 1, index 0).
++        assert_eq!(drop_target(&rects, row1, row2, pos2(5.0, 20.0), "props"), Some((0, 0, 10.0)));
++        // The layer drop-down carried into row 2 between Draw and Modify (left half of Modify).
++        assert_eq!(drop_target(&rects, row1, row2, pos2(80.0, 55.0), "layerCombo"), Some((1, 1, 68.0)));
++        // Properties dropped right of Modify's middle goes to the end of row 2.
++        assert_eq!(drop_target(&rects, row1, row2, pos2(200.0, 55.0), "props"), Some((1, 2, 132.0)));
++        // Over the fixed Ribbon switch (right of row 1's band) is no target.
++        assert_eq!(drop_target(&rects, row1, row2, pos2(330.0, 20.0), "draw"), None);
 +        // Empty space outside the rows (the drawing below) is no target either.
-+        assert_eq!(drop_target(&rects, row1, row2, 200.0, pos2(80.0, 200.0), "standard"), None);
++        assert_eq!(drop_target(&rects, row1, row2, pos2(80.0, 200.0), "standard"), None);
++    }
++
++    #[test]
++    fn docked_palettes_follow_the_ribbon_panel_order_and_only_dockable_ones_show() {
++        assert!(docked_order(&[], &[]).is_empty());
++        assert_eq!(docked_order(&[], &[Panel::Layers, Panel::Blocks]), ["layers", "blocks"]);
++        // A saved Ribbon panel order (built-in panel names and docked ids) decides the docked
++        // palettes' order; the built-in names are dropped from the Classic band.
++        let saved: Vec<String> = ["Properties", "blocks", "Draw", "blocks", "layers", "not.a.panel"].map(String::from).to_vec();
++        assert_eq!(docked_order(&saved, &[Panel::Layers, Panel::Blocks]), ["blocks", "layers"]);
++        // Every dockable palette of the Ribbon docks in the Classic toolbars as well.
++        let all: Vec<String> = ribbon::DOCKABLE.iter().map(|panel| panel.id().to_string()).collect();
++        assert_eq!(docked_order(&all, ribbon::DOCKABLE), ["layers", "properties", "blocks", "externalReferences"]);
 +    }
 +}
 diff --git a/crates/ui-egui/src/context_menu.rs b/crates/ui-egui/src/context_menu.rs
@@ -823,7 +1040,7 @@ index d0a09d3..14e7727 100644
      let mut clicked = None;
      let popup = egui::Popup::new(popup_id, ctx, egui::PopupAnchor::PointerFixed, ui.layer_id())
 diff --git a/crates/ui-egui/src/docking.rs b/crates/ui-egui/src/docking.rs
-index 77676c7..c162dd1 100644
+index 77676c7..25fc3ff 100644
 --- a/crates/ui-egui/src/docking.rs
 +++ b/crates/ui-egui/src/docking.rs
 @@ -47,7 +47,7 @@ impl Panel {
@@ -835,38 +1052,39 @@ index 77676c7..c162dd1 100644
          match self {
              Self::Canvas => "Drawing",
              Self::ToolSets => "Tool Sets",
-@@ -423,22 +423,70 @@ impl DockOperation {
+@@ -423,22 +423,77 @@ impl DockOperation {
      }
  }
  
-+/// Apart from the workspace, the Ribbon keeps `ribbon_docked_panels` saved in profile.json rather
-+/// than in the docking workspace: a palette docked there has its floating window closed.
++/// Apart from the workspace, the top bar (the Ribbon or the Classic toolbars) keeps
++/// `ribbon_docked_panels` saved in profile.json rather than in the docking workspace: a palette
++/// docked there has its floating window closed.
  fn sync(workspace: &mut Workspace, app: &crate::CadApp) -> Result<(), String> {
      set_visible(workspace, Panel::ToolSets, app.ui.show_toolsets)?;
-+    let in_ribbon = |panel: Panel| app.ui.ribbon_docked_panels.iter().any(|id| id == panel.id());
      if !app.ui.show_palettes {
          set_visible(workspace, Panel::Layers, false)?;
          set_visible(workspace, Panel::Properties, false)?;
 -    } else if !workspace.layout().contains(&Panel::Layers) && !workspace.layout().contains(&Panel::Properties) {
-+    } else if !workspace.layout().contains(&Panel::Layers)
-+        && !workspace.layout().contains(&Panel::Properties)
-+        && !(in_ribbon(Panel::Layers) && in_ribbon(Panel::Properties))
+-        // Reopen the palette that closed last before the one recorded beside it.
++    } else if !workspace.layout().contains(&Panel::Properties)
++        && app.ui.open_palettes.iter().any(|id| id == Panel::Properties.id())
++        && !app.ui.ribbon_docked_panels.iter().any(|id| id == Panel::Properties.id())
 +    {
-         // Reopen the palette that closed last before the one recorded beside it.
++        // `openPalettes` remembers only the Properties palette: bring back Properties when it is
++        // the palette recorded open, never Layers beside it.
          set_visible(workspace, Panel::Properties, true)?;
-         set_visible(workspace, Panel::Layers, true)?;
-     }
-+    // A palette docked in the Ribbon stays closed in the dock while the Ribbon shows its panel.
-+    if app.ui.show_ribbon {
-+        for id in &app.ui.ribbon_docked_panels {
-+            if let Some(panel) = crate::ribbon::dockable_panel(id) {
-+                set_visible(workspace, panel, false)?;
-+            }
-+        }
+-        set_visible(workspace, Panel::Layers, true)?;
 +    }
-+    Ok(())
-+}
-+
++    // A palette docked in the top bar (the Ribbon or the Classic toolbars) stays closed in the
++    // dock while the top bar shows its panel.
++    for id in &app.ui.ribbon_docked_panels {
++        if let Some(panel) = crate::ribbon::dockable_panel(id) {
++            set_visible(workspace, panel, false)?;
++        }
+     }
+     Ok(())
+ }
+ 
 +/// Apply the Ribbon's docked-palette list to the workspace and publish visibility (used by the
 +/// Ribbon tests).
 +#[cfg(test)]
@@ -876,28 +1094,36 @@ index 77676c7..c162dd1 100644
 +    validate(&workspace)?;
 +    publish_visibility(app, &workspace);
 +    app.ui.docking = workspace;
-     Ok(())
- }
- 
++    Ok(())
++}
++
  fn publish_visibility(app: &mut crate::CadApp, workspace: &Workspace) {
      app.ui.show_toolsets = workspace.layout().contains(&Panel::ToolSets);
      app.ui.show_palettes = workspace.layout().contains(&Panel::Layers) || workspace.layout().contains(&Panel::Properties);
-+    // Remember which dockable palettes are open (not hidden, not docked in the Ribbon) so the
-+    // same ones come back after a restart (`openPalettes` in profile.json).
-+    app.ui.open_palettes =
-+        crate::ribbon::DOCKABLE.iter().filter(|panel| workspace.layout().contains(panel)).map(|panel| panel.id().to_string()).collect();
++    // Only the Properties palette's open state is remembered (`openPalettes` in profile.json):
++    // the other dockable palettes (Layers, Blocks, External References) are shown only while
++    // the user keeps them open and never come back by themselves after a restart or a style
++    // switch.
++    app.ui.open_palettes = if workspace.layout().contains(&Panel::Properties) {
++        vec![Panel::Properties.id().to_string()]
++    } else {
++        Vec::new()
++    };
 +}
 +
-+/// Show in the dock exactly the palettes `open_palettes` lists (a palette docked in the Ribbon
-+/// stays with the Ribbon): the saved palettes the user had open, applied when `profile.json` is
-+/// restored. A phone launch starts from the default dock layout, so this reopens the Properties
-+/// (or Layers, Blocks…) palette the user left open; a palette the user closed is hidden again.
++/// Show in the dock exactly the palettes the user's saved state asks for: only the Properties
++/// palette keeps an open state across restarts and style switches (`open_palettes`, saved in
++/// profile.json as `openPalettes`) — shown when the list names it (unless it is docked in the
++/// top bar, where it stays). Every other dockable palette (Layers, Blocks, External References)
++/// is closed here, so another palette never opens beside the drawing on its own — a profile that
++/// still lists one of them is handled the same way, keeping only Properties.
 +pub(crate) fn restore_open_palettes(app: &mut crate::CadApp) -> Result<(), String> {
 +    let mut workspace = app.ui.docking.clone();
-+    let open = app.ui.open_palettes.clone();
++    set_visible(&mut workspace, Panel::ToolSets, app.ui.show_toolsets)?;
++    let props_open = app.ui.open_palettes.iter().any(|id| id == Panel::Properties.id());
 +    for panel in crate::ribbon::DOCKABLE {
-+        let docked_in_ribbon = app.ui.ribbon_docked_panels.iter().any(|id| id == panel.id());
-+        let shown = !docked_in_ribbon && open.iter().any(|id| id == panel.id());
++        let docked_in_top = app.ui.ribbon_docked_panels.iter().any(|id| id == panel.id());
++        let shown = *panel == Panel::Properties && props_open && !docked_in_top;
 +        set_visible(&mut workspace, *panel, shown)?;
 +    }
 +    validate(&workspace)?;
@@ -907,12 +1133,12 @@ index 77676c7..c162dd1 100644
  }
  
  pub fn command(app: &mut crate::CadApp, reset: bool, params: &Value) -> Result<Value, String> {
-@@ -446,6 +494,13 @@ pub fn command(app: &mut crate::CadApp, reset: bool, params: &Value) -> Result<V
+@@ -446,6 +501,13 @@ pub fn command(app: &mut crate::CadApp, reset: bool, params: &Value) -> Result<V
      if reset {
          workspace.replace(default_workspace());
      } else {
-+        // A palette opened from a menu or command while docked in the Ribbon leaves the Ribbon:
-+        // it reopens where it was (floating or docked).
++        // A palette opened from a menu or command while docked in the top bar (Ribbon or
++        // Classic toolbar) leaves the bar: it reopens where it was (floating or docked).
 +        if matches!(params.get("operation").and_then(Value::as_str), Some("open" | "activate"))
 +            && let Some(id) = params.get("panel").and_then(Value::as_str)
 +        {
@@ -921,7 +1147,7 @@ index 77676c7..c162dd1 100644
          sync(&mut workspace, app)?;
          apply_command(&mut workspace, params)?;
          // An opened panel's floating window comes to the front, in its own OS window too.
-@@ -476,6 +531,9 @@ pub struct LiveDock {
+@@ -476,6 +538,9 @@ pub struct LiveDock {
      specs: Tracked<DockSpecs>,
      /// A panel opened from a menu or command, whose floating window comes to the front on the next frame.
      raise: Option<Panel>,
@@ -931,7 +1157,7 @@ index 77676c7..c162dd1 100644
  }
  
  impl LiveDock {
-@@ -584,6 +642,17 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
+@@ -584,6 +649,17 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
      // The specs leave the app while its panels borrow it, and come back with their revision.
      let specs = std::mem::take(&mut app.dock.specs);
      let raise = app.dock.raise.take();
@@ -949,15 +1175,15 @@ index 77676c7..c162dd1 100644
      // AutoCAD's palettes dock only in the left and right dock columns: a window edge without a dock makes one, and
      // neither the drawing nor the top and bottom edges take a drop. Floating title bars only move windows. Each
      // closable tab has its close button.
-@@ -644,6 +713,124 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
+@@ -644,6 +720,138 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
              app.set_status(format!("Panel move was not applied: {error}"));
          }
      }
 +    ribbon_palette_drop(app, ui.ctx());
 +}
 +
-+/// The palette a dock drag is carrying onto the Ribbon: the lead panel of a floating window, group
-+/// or tab drag, when it is one of the palettes that can dock into the Ribbon.
++/// The palette a dock drag is carrying onto the top bar: the lead panel of a floating window,
++/// group or tab drag, when it is one of the palettes that can dock into the top bar.
 +fn ribbon_drag_panel(ctx: &egui::Context) -> Option<Panel> {
 +    use craft_ui::docking::{DragUnit, GroupDrag, PanelDrag, PanelKey};
 +    if let Some(drag) = craft_ui::runtime::drag::active::<GroupDrag<Panel>>(ctx) {
@@ -981,13 +1207,22 @@ index 77676c7..c162dd1 100644
 +    None
 +}
 +
-+/// While a palette window or tab is dragged over the Ribbon, highlight the Ribbon and say what a
-+/// drop does; releasing there docks the palette into the Ribbon and closes its floating window.
-+fn ribbon_palette_drop(app: &mut crate::CadApp, ctx: &egui::Context) {
-+    if !app.ui.show_ribbon {
-+        return;
++/// The rect of the bar that takes dropped palettes this pass: the Ribbon in the Ribbon style, the
++/// two Classic toolbar rows (with the band of palettes already docked in them) in the Classic style.
++fn top_bar_rect(app: &crate::CadApp) -> Option<Rect> {
++    if app.ui.show_ribbon {
++        app.ui.ribbon_rect
++    } else {
++        app.ui.classic_rect
 +    }
-+    let (Some(panel), Some(rect)) = (ribbon_drag_panel(ctx), app.ui.ribbon_rect) else { return };
++}
++
++/// While a palette window or tab is dragged over the top bar (the Ribbon, or the Classic toolbar
++/// rows), highlight the bar and say what a drop does; releasing there docks the palette into the
++/// bar and closes its floating window. The palettes that can dock are the same in both styles
++/// (`ribbon::DOCKABLE`: Layers, Properties, Blocks, External References).
++fn ribbon_palette_drop(app: &mut crate::CadApp, ctx: &egui::Context) {
++    let (Some(panel), Some(rect)) = (ribbon_drag_panel(ctx), top_bar_rect(app)) else { return };
 +    let Some(ptr) = ctx.pointer_interact_pos().or_else(|| ctx.pointer_latest_pos()) else { return };
 +    if !rect.contains(ptr) {
 +        return;
@@ -995,31 +1230,36 @@ index 77676c7..c162dd1 100644
 +    let t = crate::theme::Tokens::get();
 +    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("cc_ribbon_dock_hint")));
 +    painter.rect_stroke(rect, 0.0, egui::Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
-+    let text = crate::tl!("Drop here to dock it in the Ribbon");
-+    let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(14.0), t.accent);
++    let hint = if app.ui.show_ribbon {
++        crate::tl!("Drop here to dock it in the Ribbon")
++    } else {
++        crate::tl!("Drop here to dock it in the Classic toolbar")
++    };
++    let galley = painter.layout_no_wrap(hint.to_owned(), egui::FontId::proportional(14.0), t.accent);
 +    let box_rect = Rect::from_center_size(rect.center(), galley.size() + vec2(18.0, 10.0));
 +    painter.rect_filled(box_rect, 4.0, t.chrome);
 +    painter.rect_stroke(box_rect, 4.0, egui::Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
-+    painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(14.0), t.accent);
++    painter.text(rect.center(), egui::Align2::CENTER_CENTER, hint, egui::FontId::proportional(14.0), t.accent);
 +    ctx.request_repaint();
 +    if ctx.input(|i| i.pointer.any_released()) {
 +        let before = app.dock.ribbon_drag.take().and_then(|(held, rect)| (held == panel).then_some(rect)).flatten();
-+        dock_palette_into_ribbon(app, panel, before);
-+        // The dock's own drag session ends here: the drop was taken by the Ribbon, not the dock.
++        dock_palette_into_top_bar(app, panel, before);
++        // The dock's own drag session ends here: the drop was taken by the top bar, not the dock.
 +        craft_ui::runtime::drag::cancel(ctx, craft_behavior::CancelReason::HostChanged);
 +    }
 +}
 +
-+/// Dock the palette `panel` into the Ribbon: add it to `ribbon_docked_panels` and close its
-+/// window (floating or docked) in the workspace. The floating rect `before` (the place the window
-+/// had before the drag) is kept so floating it again puts it back there.
-+fn dock_palette_into_ribbon(app: &mut crate::CadApp, panel: Panel, before: Option<Rect>) {
++/// Dock the palette `panel` into the top bar (the Ribbon or the Classic toolbar): add it to
++/// `ribbon_docked_panels` and close its window (floating or docked) in the workspace. The floating
++/// rect `before` (the place the window had before the drag) is kept so floating it again puts it
++/// back there.
++fn dock_palette_into_top_bar(app: &mut crate::CadApp, panel: Panel, before: Option<Rect>) {
 +    if crate::ribbon::dockable_panel(panel.id()).is_none() {
 +        return;
 +    }
 +    let mut workspace = app.ui.docking.clone();
 +    if let Err(error) = set_visible(&mut workspace, panel, false) {
-+        app.set_status(format!("The palette could not be docked in the Ribbon: {error}"));
++        app.set_status(format!("The palette could not be docked in the toolbar: {error}"));
 +        return;
 +    }
 +    if let Some(rect) = before {
@@ -1074,6 +1314,104 @@ index 77676c7..c162dd1 100644
  }
  
  /// The events a floating panel's own window hands to the main window: keys, text and the clipboard.
+@@ -763,4 +971,97 @@ mod tests {
+         assert_ne!(app.ui.docking.generation(), start);
+         assert_eq!(app.ui.docking, default_workspace());
+     }
++
++    /// Every palette of the Ribbon's dockable list (Layers, Properties, Blocks, External
++    /// References) docks into the Classic toolbars the same way: the docked list takes it, its
++    /// dock window closes, it stays docked across a style switch and the drop rect is the Classic
++    /// toolbar's in the Classic style.
++    #[test]
++    fn every_dockable_palette_docks_into_the_classic_toolbars_and_stays_docked() {
++        for panel in crate::ribbon::DOCKABLE {
++            let mut app = crate::CadApp::new(cadcraft_engine::Session::default(), crate::Services::default());
++            app.set_interface_style(true);
++            app.ui.classic_rect = Some(Rect::from_min_size(pos2(0.0, 24.0), vec2(900.0, 68.0)));
++            app.ui.ribbon_rect = Some(Rect::from_min_size(pos2(0.0, 24.0), vec2(900.0, 95.0)));
++            assert_eq!(top_bar_rect(&app), app.ui.classic_rect, "the Classic toolbars take the drop in the Classic style");
++            // A palette opened as a floating window first.
++            command(&mut app, false, &json!({"operation": "open", "panel": panel.id()})).unwrap();
++            assert!(app.ui.docking.layout().contains(panel));
++            dock_palette_into_top_bar(&mut app, *panel, None);
++            assert_eq!(app.ui.ribbon_docked_panels, vec![panel.id().to_string()], "{} docks into the Classic toolbars", panel.id());
++            assert!(!app.ui.docking.layout().contains(panel), "{}'s dock window closes while docked in the Classic toolbars", panel.id());
++            // Docking again (a second drop) keeps one entry.
++            dock_palette_into_top_bar(&mut app, *panel, None);
++            assert_eq!(app.ui.ribbon_docked_panels, vec![panel.id().to_string()]);
++            // The other palettes did not open beside it.
++            for other in crate::ribbon::DOCKABLE {
++                if other != panel {
++                    assert!(!app.ui.docking.layout().contains(other), "{} opened with {}", other.id(), panel.id());
++                }
++            }
++            // A style switch keeps it docked in the top bar (now the Ribbon's) and out of the dock.
++            app.run("ui.style.ribbon", Value::Null).unwrap();
++            assert!(app.ui.show_ribbon);
++            assert_eq!(top_bar_rect(&app), app.ui.ribbon_rect, "the Ribbon takes the drop in the Ribbon style");
++            assert_eq!(app.ui.ribbon_docked_panels, vec![panel.id().to_string()]);
++            assert!(!app.ui.docking.layout().contains(panel));
++            // And the profile carries the docked palette to the next launch.
++            let mut restarted = crate::CadApp::new(cadcraft_engine::Session::default(), crate::Services::default());
++            restarted.load_profile(&app.profile_json());
++            assert_eq!(restarted.ui.ribbon_docked_panels, vec![panel.id().to_string()]);
++            assert!(!restarted.ui.docking.layout().contains(panel));
++        }
++    }
++
++    /// Only Properties remembers being open: Layers opened in the session closes on the next
++    /// launch and a style switch, and nothing opens just because `show_palettes` is on.
++    #[test]
++    fn only_the_properties_palette_survives_a_restart_and_a_style_switch() {
++        let mut app = crate::CadApp::new(cadcraft_engine::Session::default(), crate::Services::default());
++        // Fresh: hide the default side palettes like the phone launcher does.
++        app.ui.show_palettes = false;
++        app.run("ui.hidepalettes", Value::Null).unwrap();
++        sync_ribbon_docked(&mut app).unwrap();
++        assert!(!app.ui.show_palettes && app.ui.open_palettes.is_empty());
++        assert!(!app.ui.docking.layout().contains(&Panel::Properties) && !app.ui.docking.layout().contains(&Panel::Layers));
++        // Opening Layers leaves Properties closed.
++        command(&mut app, false, &json!({"operation": "open", "panel": "layers"})).unwrap();
++        assert!(app.ui.docking.layout().contains(&Panel::Layers));
++        assert!(!app.ui.docking.layout().contains(&Panel::Properties), "opening Layers does not open Properties");
++        assert!(app.ui.open_palettes.is_empty(), "only Properties is recorded as an open palette");
++        assert!(app.ui.show_palettes);
++        // A frame's sync does not open Properties either.
++        sync_ribbon_docked(&mut app).unwrap();
++        assert!(!app.ui.docking.layout().contains(&Panel::Properties));
++        assert!(app.ui.docking.layout().contains(&Panel::Layers));
++        // Opening Properties records it; Layers is not recorded.
++        command(&mut app, false, &json!({"operation": "open", "panel": "properties"})).unwrap();
++        assert_eq!(app.ui.open_palettes, vec!["properties".to_string()]);
++        // A style switch keeps Properties and closes Layers.
++        app.run("ui.style.classic", Value::Null).unwrap();
++        assert!(app.ui.docking.layout().contains(&Panel::Properties), "Properties stays open across the style switch");
++        assert!(!app.ui.docking.layout().contains(&Panel::Layers), "Layers does not come along to the Classic style");
++        assert_eq!(app.ui.open_palettes, vec!["properties".to_string()]);
++        // Closing Properties keeps it closed across a style switch.
++        command(&mut app, false, &json!({"operation": "close", "panel": "properties"})).unwrap();
++        assert!(!app.ui.show_palettes && app.ui.open_palettes.is_empty());
++        app.run("ui.style.ribbon", Value::Null).unwrap();
++        assert!(!app.ui.docking.layout().contains(&Panel::Properties));
++        assert!(!app.ui.docking.layout().contains(&Panel::Layers));
++        // A profile that still lists Layers open (an older build) restores only Properties.
++        let mut old = crate::CadApp::new(cadcraft_engine::Session::default(), crate::Services::default());
++        old.load_profile(&json!({"showRibbon": false, "openPalettes": ["layers", "properties", "blocks"]}).to_string());
++        assert_eq!(old.ui.open_palettes, vec!["properties".to_string()]);
++        assert!(old.ui.docking.layout().contains(&Panel::Properties));
++        assert!(!old.ui.docking.layout().contains(&Panel::Layers));
++        assert!(!old.ui.docking.layout().contains(&Panel::Blocks));
++        // A profile with only other palettes listed opens none of them.
++        let mut other = crate::CadApp::new(cadcraft_engine::Session::default(), crate::Services::default());
++        other.load_profile(&json!({"showRibbon": true, "openPalettes": ["layers", "blocks", "externalReferences"]}).to_string());
++        assert!(other.ui.open_palettes.is_empty());
++        assert!(!other.ui.show_palettes);
++        for panel in crate::ribbon::DOCKABLE {
++            assert!(!other.ui.docking.layout().contains(panel), "{} did not open by itself", panel.id());
++        }
++    }
+ }
 diff --git a/crates/ui-egui/src/i18n/ar.tsv b/crates/ui-egui/src/i18n/ar.tsv
 index dadc311..2c1664c 100644
 --- a/crates/ui-egui/src/i18n/ar.tsv
@@ -1255,7 +1593,7 @@ index ca83a29..367d811 100644
  	Unload	Scarica
  	Unloaded	Scaricato
 diff --git a/crates/ui-egui/src/i18n/ko.tsv b/crates/ui-egui/src/i18n/ko.tsv
-index 2c3b99a..a4831f5 100644
+index 2c3b99a..a82a4c1 100644
 --- a/crates/ui-egui/src/i18n/ko.tsv
 +++ b/crates/ui-egui/src/i18n/ko.tsv
 @@ -3,6 +3,7 @@
@@ -1274,7 +1612,7 @@ index 2c3b99a..a4831f5 100644
  	Saved Path	저장된 경로
  	Unload	언로드
  	Unloaded	언로드됨
-@@ -1292,3 +1294,13 @@ menu	Modify	수정
+@@ -1292,3 +1294,15 @@ menu	Modify	수정
  
  # ArtCraft feature naming
  	Additional Tools	추가 도구
@@ -1283,8 +1621,10 @@ index 2c3b99a..a4831f5 100644
 +	Ribbon Style	리본 스타일
 +	Classic Style: AutoCAD 2008 style menu bar, thin small-icon toolbars at the top, and the command line, without the Ribbon.	클래식 스타일: 리본 없이 오토캐드 2008식 메뉴 막대와 상단의 얇은 작은 아이콘 도구 막대, 명령행을 표시합니다.
 +	Drop here to dock it in the Ribbon	여기에 놓아 리본에 도킹
++	Drop here to dock it in the Classic toolbar	여기에 놓아 클래식 도구 막대에 도킹
 +	Drop here to move it	여기에 놓아 위치 이동
 +	Drop outside the Ribbon to float the palette	리본 밖에 놓아 팔레트를 창으로 분리
++	Drop outside the toolbar to float the palette	도구 막대 밖에 놓아 팔레트를 창으로 분리
 +	Float Palette	창으로 분리
 +	Drag to reorder · × floats the palette	끌어서 순서 이동 · ×를 누르면 창으로 분리
 +	Drag to reorder	끌어서 순서 이동
@@ -1437,7 +1777,7 @@ index 2922934..b9ce136 100644
  	Display plot styles	显示打印样式
  	No plot style tables.	没有打印样式表。
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index d3e5b24..047a482 100644
+index d3e5b24..c4a6c3f 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
 @@ -28,6 +28,7 @@ pub mod bedit;
@@ -1456,14 +1796,16 @@ index d3e5b24..047a482 100644
  pub mod save_changed;
  pub mod save_loss;
  pub mod shortcut_menus;
-@@ -112,6 +114,27 @@ pub struct UiState {
+@@ -112,6 +114,35 @@ pub struct UiState {
  
      pub interface_language: i18n::Preference,
      pub show_toolsets: bool,
 +    /// The Ribbon under the menu bar (Home tab). On by default (Options > Display turns it off).
 +    pub show_ribbon: bool,
-+    /// Palette panels docked into the Ribbon (docking panel ids: `layers`, `properties`, `blocks`,
-+    /// `externalReferences`), in left-to-right order; their floating windows are closed while docked.
++    /// Palette panels docked into the top bar (the Ribbon's panels or the Classic toolbars' docked
++    /// band): docking panel ids (`layers`, `properties`, `blocks`, `externalReferences`), in
++    /// order; their floating windows are closed while docked. Both styles share this list, so a
++    /// palette docked in one style is still docked in the other.
 +    pub ribbon_docked_panels: Vec<String>,
 +    /// The Ribbon Home tab's panels in their dragged left-to-right order (`ribbonPanelOrder`):
 +    /// the built-in panel names (`Draw`, `Modify`, `Annotation`, `Layers`, `Block`, `Properties`)
@@ -1473,10 +1815,16 @@ index d3e5b24..047a482 100644
 +    /// The Ribbon's screen rect this pass (for dropping a dragged palette onto it), not saved.
 +    #[serde(skip)]
 +    pub ribbon_rect: Option<egui::Rect>,
-+    /// The dockable palettes (`layers`, `properties`, `blocks`, `externalReferences`) open in the
-+    /// dock, in order — what the user last had open, saved in `profile.json` as `openPalettes` so
-+    /// the palettes a phone user opened come back after a restart (the desktop also keeps the
-+    /// whole dock layout in its workspace file). Updated from the dock whenever it changes.
++    /// The Classic toolbars' screen rect this pass (for dropping a dragged palette onto them), not
++    /// saved.
++    #[serde(skip)]
++    pub classic_rect: Option<egui::Rect>,
++    /// The dockable palette (`properties`) whose open state is kept across restarts and style
++    /// switches, saved in `profile.json` as `openPalettes`: `["properties"]` while the Properties
++    /// palette is open in the dock, else empty. The other dockable palettes (Layers, Blocks,
++    /// External References) are not remembered and never open by themselves — a palette docked in
++    /// the top bar stays with the top bar (`ribbonDockedPanels`). Updated from the dock whenever
++    /// it changes.
 +    pub open_palettes: Vec<String>,
 +    /// The Classic style's movable toolbar groups in its two rows (see [`classic::ToolbarOrder`]),
 +    /// saved in `profile.json` as `classicToolbarOrder`.
@@ -1484,7 +1832,7 @@ index d3e5b24..047a482 100644
      pub show_palettes: bool,
      pub show_toolbar: bool,
      pub show_file_tabs: bool,
-@@ -214,6 +237,12 @@ impl Default for UiState {
+@@ -214,6 +245,13 @@ impl Default for UiState {
  
              interface_language: i18n::Preference::default(),
              show_toolsets: true,
@@ -1492,12 +1840,13 @@ index d3e5b24..047a482 100644
 +            ribbon_docked_panels: Vec::new(),
 +            ribbon_panel_order: Vec::new(),
 +            ribbon_rect: None,
++            classic_rect: None,
 +            open_palettes: Vec::new(),
 +            classic_toolbar_order: classic::ToolbarOrder::default(),
              show_palettes: true,
              show_toolbar: true,
              show_file_tabs: true,
-@@ -372,6 +401,8 @@ pub struct CadApp {
+@@ -372,6 +410,8 @@ pub struct CadApp {
      restore_modifiers: Option<egui::Modifiers>,
      /// The panel arrangement the dock shows and the panels' specs ([`docking::LiveDock`]).
      pub(crate) dock: docking::LiveDock,
@@ -1506,7 +1855,7 @@ index d3e5b24..047a482 100644
      /// Who CADCraft is to the framework's dock and dialogs ([`framework`]).
      framework_host: std::sync::Arc<craft_host::Host>,
      /// The framework dialogs CADCraft keeps open (the update dialogs), run after its own UI.
-@@ -488,6 +519,7 @@ impl CadApp {
+@@ -488,6 +528,7 @@ impl CadApp {
              fired_edits: Vec::new(),
              restore_modifiers: None,
              dock: docking::LiveDock::default(),
@@ -1514,7 +1863,7 @@ index d3e5b24..047a482 100644
              framework_host: framework::host(),
              framework_dialogs: craft_ui::dialog::DialogHost::default(),
              synthetic_injected: false,
-@@ -809,6 +841,37 @@ impl CadApp {
+@@ -809,6 +850,47 @@ impl CadApp {
          self.session.bars_shown = cadcraft_engine::cmd::interface::InterfaceBars { menubar: self.ui.in_window_menu, toolbar: self.ui.show_toolbar };
      }
  
@@ -1526,9 +1875,10 @@ index d3e5b24..047a482 100644
 +    /// bars (command line, status bar), with no Ribbon. `show_ribbon` doubles as the style flag,
 +    /// so `profile.json` keeps the choice across restarts.
 +    ///
-+    /// The palettes the user has open (Properties, Layers…) stay open across a style switch: the
-+    /// style only decides the bars, and whether they are shown is the user's own state
-+    /// (`show_palettes` / `open_palettes`), kept in `profile.json` too.
++    /// The Properties palette is the one palette whose open state is kept across a style switch
++    /// (and a restart): open Properties stays open, closed stays closed. The other dockable
++    /// palettes (Layers, Blocks, External References) close, so none of them opens beside the
++    /// drawing by itself; a palette docked in the top bar stays docked there (`ribbonDockedPanels`).
 +    pub fn set_interface_style(&mut self, classic: bool) {
 +        // A Classic toolbar group drag does not carry over a style switch.
 +        self.classic_drag = classic::DragState::default();
@@ -1546,13 +1896,22 @@ index d3e5b24..047a482 100644
 +            self.ui.show_toolbar = true;
 +            self.ui.show_toolsets = false;
 +        }
++        // Keep only the Properties palette's open state across the switch.
++        self.ui.open_palettes = if self.ui.docking.layout().contains(&docking::Panel::Properties) {
++            vec![docking::Panel::Properties.id().to_string()]
++        } else {
++            Vec::new()
++        };
++        if let Err(error) = docking::restore_open_palettes(self) {
++            self.set_status(format!("The open palettes could not be restored: {error}"));
++        }
 +        self.sync_bars();
 +    }
 +
      /// The theme the interface shows now (the choice resolved against the OS appearance).
      pub fn shown_theme(&self) -> egui::Theme {
          self.shown_theme.unwrap_or_else(|| self.ui.theme.resolve(None))
-@@ -1379,7 +1442,9 @@ impl CadApp {
+@@ -1379,7 +1461,9 @@ impl CadApp {
          }
      }
  
@@ -1563,7 +1922,7 @@ index d3e5b24..047a482 100644
      fn draw(&mut self, ui: &mut egui::Ui) {
          let t0 = now_ms();
          if ui.ctx().current_pass_index() == 0 {
-@@ -1393,16 +1458,26 @@ impl CadApp {
+@@ -1393,16 +1477,28 @@ impl CadApp {
          if self.ui.in_window_menu {
              menus::menu_bar(self, ui);
          }
@@ -1572,6 +1931,8 @@ index d3e5b24..047a482 100644
 +        // drawing tabs; the Ribbon sits under the drawing tabs.
 +        if has_doc && !self.ui.show_ribbon {
 +            classic::show(self, ui);
++        } else {
++            self.ui.classic_rect = None;
 +        }
          if self.ui.show_status_bar {
              chrome::status_bar(self, ui);
@@ -1594,7 +1955,7 @@ index d3e5b24..047a482 100644
          egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
              if has_doc {
 diff --git a/crates/ui-egui/src/menus.rs b/crates/ui-egui/src/menus.rs
-index 3f9fc60..f7bc228 100644
+index 3f9fc60..3354b94 100644
 --- a/crates/ui-egui/src/menus.rs
 +++ b/crates/ui-egui/src/menus.rs
 @@ -134,6 +134,8 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
@@ -1606,7 +1967,21 @@ index 3f9fc60..f7bc228 100644
      ("ui.cmdline.lines", "Command Line History Lines", &[], None),
      ("ui.cmdline.clear", "Clear Command History", &[], None),
      ("ui.dialog.language", "Interface Language", &["Edit", "Interface Language"], None),
-@@ -350,6 +352,13 @@ fn run_ui_toggle_command(app: &mut CadApp, id: &str, params: &Value) -> Option<R
+@@ -304,6 +306,13 @@ fn run_ui_toggle_command(app: &mut CadApp, id: &str, params: &Value) -> Option<R
+         }
+         "ui.toggle.palettes" => {
+             toggle(&mut app.ui.show_palettes, params);
++            // Turning the palettes on with none shown brings back the one palette whose open
++            // state is kept — Properties. Layers and the rest never open beside it on their own.
++            let any_shown = crate::ribbon::DOCKABLE.iter().any(|panel| app.ui.docking.layout().contains(panel));
++            if app.ui.show_palettes && !any_shown {
++                app.ui.open_palettes = vec![crate::docking::Panel::Properties.id().to_string()];
++                let _ = crate::docking::restore_open_palettes(app);
++            }
+             Ok(Value::Null)
+         }
+         "ui.toggle.toolbar" => {
+@@ -350,6 +359,13 @@ fn run_ui_toggle_command(app: &mut CadApp, id: &str, params: &Value) -> Option<R
              toggle(&mut app.cmd.expanded, if id == "textscr" { &open } else { params });
              Ok(json!({ "on": app.cmd.expanded }))
          }
@@ -1621,20 +1996,22 @@ index 3f9fc60..f7bc228 100644
      };
      Some(result)
 diff --git a/crates/ui-egui/src/options.rs b/crates/ui-egui/src/options.rs
-index 9005421..3c9812b 100644
+index 9005421..6629cd8 100644
 --- a/crates/ui-egui/src/options.rs
 +++ b/crates/ui-egui/src/options.rs
-@@ -21,6 +21,9 @@
+@@ -21,6 +21,11 @@
  //! | `rightClickDefault`, `rightClickEdit` | with the time-sensitive right-click off, a right-click with no command running and nothing (`Default`) or something (`Edit`) selected: `"menu"` (the shortcut menu, default) or `"repeat"` (the last command) |
  //! | `rightClickCommand` | a right-click while a command runs, with the time-sensitive right-click off: `"menu"` (default), `"enter"`, or `"menuWithOptions"` (the menu when the prompt has options, else Enter) |
  //! | `systemCursor` | keep the system cursor visible over the drawing area |
 +//! | `showRibbon` | the Ribbon under the menu bar (default: on); off is the AutoCAD 2008 Classic style |
-+//! | `ribbonDockedPanels` | palette panels docked into the Ribbon (`layers`, `properties`, `blocks`, `externalReferences`), in order (string array) |
++//! | `ribbonDockedPanels` | palette panels docked into the top bar — the Ribbon's panels or the Classic toolbars' docked band (`layers`, `properties`, `blocks`, `externalReferences`), in order (string array) |
++//! | `openPalettes` | the palette whose open state is kept across restarts and style switches: only `properties` (`["properties"]` while the Properties palette is open in the dock, else `[]`); the other palettes never open by themselves (string array) |
++//! | `classicToolbarOrder` | the Classic toolbars' movable groups in their two rows: `standard` (Standard+Layers), `props` (the Properties colour and linetype drop-downs), `layerCombo` (the current-layer drop-down), `draw`, `modify`, `annotate` (`{"row1": [...], "row2": [...]}`) |
 +//! | `ribbonPanelOrder` | the Ribbon Home tab's panels in their dragged left-to-right order: built-in panel names (`Draw`, `Modify`, `Annotation`, `Layers`, `Block`, `Properties`) and docked palette ids (`layers`, `properties`, `blocks`, `externalReferences`) (string array) |
  //! | `systemTitleBar` | where the desktop leaves the window frame to the app (GNOME on Wayland), keep the desktop's frame instead of the framework's title bar with the window buttons |
  //! | `historyLines` | command-line history lines, 0–12 |
  //! | `modelBackground`, `paperBackground` | `"#rrggbb"`, or `null` for the default |
-@@ -247,6 +250,11 @@ struct UiChanges {
+@@ -247,6 +252,11 @@ struct UiChanges {
      right_click_edit: Option<IdleClick>,
      right_click_command: Option<CommandClick>,
      interface_scale: Option<f32>,
@@ -1646,7 +2023,7 @@ index 9005421..3c9812b 100644
      check_updates_at_start: Option<bool>,
  }
  
-@@ -270,6 +278,49 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
+@@ -270,6 +280,51 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
          }
          "saveFormat" => c.save_format = Some(crate::SaveFormat::parse(text()?).ok_or("saveFormat must be dxf or dwg")?),
          "systemCursor" => c.system_cursor = Some(v.as_bool().ok_or("systemCursor must be true or false")?),
@@ -1683,8 +2060,10 @@ index 9005421..3c9812b 100644
 +            for entry in list {
 +                let Some(text) = entry.as_str() else { continue };
 +                let id = text.trim();
-+                // Unknown or stale ids are dropped instead of failing the whole profile.
-+                if crate::ribbon::dockable_panel(id).is_some() && !items.iter().any(|kept| kept == id) {
++                // Only the Properties palette's open state is remembered. Other palettes (a
++                // profile that still lists `layers`, `blocks`…) are session-only and dropped
++                // here, so they never open by themselves on a restore.
++                if id == crate::docking::Panel::Properties.id() && items.is_empty() {
 +                    items.push(id.to_string());
 +                }
 +            }
@@ -1696,7 +2075,7 @@ index 9005421..3c9812b 100644
          "systemTitleBar" => c.system_title_bar = Some(v.as_bool().ok_or("systemTitleBar must be true or false")?),
          "historyLines" => {
              let n = v.as_u64().filter(|n| *n <= crate::cmdline::MAX_LINES as u64).ok_or("historyLines must be a whole number from 0 to 12")?;
-@@ -333,6 +384,11 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
+@@ -333,6 +388,11 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
      m.insert("interfaceLanguage".into(), json!(app.ui.interface_language.code()));
      m.insert("saveFormat".into(), json!(app.ui.save_format.as_str()));
      m.insert("systemCursor".into(), json!(app.ui.system_cursor));
@@ -1708,7 +2087,7 @@ index 9005421..3c9812b 100644
      m.insert("systemTitleBar".into(), json!(app.ui.system_title_bar));
      m.insert("historyLines".into(), json!(app.ui.history_lines));
      m.insert("modelBackground".into(), color_json(o.model_background));
-@@ -393,6 +449,24 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
+@@ -393,6 +453,24 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
      if let Some(b) = ui.system_cursor {
          app.ui.system_cursor = b;
      }
@@ -1733,7 +2112,7 @@ index 9005421..3c9812b 100644
      if let Some(b) = ui.system_title_bar {
          app.ui.system_title_bar = b;
      }
-@@ -492,6 +566,11 @@ impl CadApp {
+@@ -492,6 +570,11 @@ impl CadApp {
              "sysvars": cadcraft_engine::cmd::options::profile(&self.session),
              "aliases": cadcraft_engine::cmd::file::alias_profile(),
              "systemCursor": self.ui.system_cursor,
@@ -1745,7 +2124,7 @@ index 9005421..3c9812b 100644
              "modelBackground": color_json(self.options.model_background),
              "paperBackground": color_json(self.options.paper_background),
              "selectionColor": color_json(self.options.selection_color),
-@@ -525,6 +604,11 @@ impl CadApp {
+@@ -525,6 +608,11 @@ impl CadApp {
          let mut c = UiChanges::default();
          for key in [
              "systemCursor",
@@ -1757,7 +2136,7 @@ index 9005421..3c9812b 100644
              "modelBackground",
              "paperBackground",
              "selectionColor",
-@@ -564,6 +648,28 @@ impl CadApp {
+@@ -564,6 +652,32 @@ impl CadApp {
          if let Some(n) = c.interface_scale {
              self.options.interface_scale = n;
          }
@@ -1770,15 +2149,19 @@ index 9005421..3c9812b 100644
 +        if let Some(order) = c.ribbon_panel_order {
 +            self.ui.ribbon_panel_order = order;
 +        }
++        // `openPalettes` remembers only the Properties palette; a profile from before
++        // `openPalettes` existed has nothing recorded as open.
++        let had_show_ribbon = c.show_ribbon.is_some();
++        let had_open_palettes = c.open_palettes.is_some();
 +        if let Some(open) = c.open_palettes {
 +            self.ui.open_palettes = open;
++        } else if had_show_ribbon {
++            self.ui.open_palettes.clear();
++        }
++        if had_open_palettes || had_show_ribbon {
 +            if let Err(error) = crate::docking::restore_open_palettes(self) {
 +                self.set_status(format!("The open palettes could not be restored: {error}"));
 +            }
-+        } else if c.show_ribbon.is_some() {
-+            // A profile saved before `openPalettes` existed: like the style switch did then,
-+            // start with the side palettes hidden until the user opens one.
-+            self.ui.show_palettes = false;
 +        }
 +        if let Some(order) = c.classic_toolbar_order {
 +            self.ui.classic_toolbar_order = order;
@@ -2198,19 +2581,21 @@ index 6605d60..64fd050 100644
      let mut out = None;
 diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
 new file mode 100644
-index 0000000..ae87b80
+index 0000000..aab3a0b
 --- /dev/null
 +++ b/crates/ui-egui/src/ribbon.rs
-@@ -0,0 +1,649 @@
+@@ -0,0 +1,666 @@
 +//! The Ribbon: a tabbed command bar under the menu bar, as Windows drafting users know it
 +//! (`UiState::show_ribbon`, on by default — ArtCraft Android build; Options ▸ Display or
 +//! `ui.set {"showRibbon": false}` switches to the AutoCAD 2008 Classic style). Its built-in panels
 +//! are another view of the Tool Sets definitions, so there is no second list of tools to maintain.
 +//!
-+//! Palette windows (Layers, Properties, Blocks, External References) dock into the Ribbon: drag a
-+//! floating palette window's title bar (or a palette tab) onto the Ribbon and the window closes;
-+//! the palette itself is drawn as a panel of the Ribbon, with its own tools and controls
-+//! ([`UiState::ribbon_docked_panels`], saved in `profile.json` as `ribbonDockedPanels`).
++//! Palette windows (Layers, Properties, Blocks, External References) dock into the top bar: drag a
++//! floating palette window's title bar (or a palette tab) onto the Ribbon — or, in the Classic
++//! style, onto the two toolbar rows (`classic.rs` uses the same [`DOCKABLE`] list and the same
++//! `ribbonDockedPanels`) — and the window closes; the palette itself is drawn as a panel of the
++//! bar, with its own tools and controls ([`UiState::ribbon_docked_panels`], saved in
++//! `profile.json` as `ribbonDockedPanels`).
 +//!
 +//! Every panel of the Home tab — the built-in Draw, Modify, Annotation, Layers, Block and
 +//! Properties panels and the docked palettes alike — can be dragged to a new place: grab a panel
@@ -2250,10 +2635,11 @@ index 0000000..ae87b80
 +    home().iter().any(|(name, _, _)| *name == id) || dockable_panel(id).is_some()
 +}
 +
-+/// The drag-and-drop payload of a Ribbon panel being carried to a new place among the panels (or,
-+/// for a docked palette, out of the Ribbon to float the palette again).
++/// The drag-and-drop payload of a Ribbon panel (or a palette docked in the Classic toolbar) being
++/// carried to a new place among the panels (or, for a docked palette, out of the bar to float the
++/// palette again).
 +#[derive(Clone, Debug)]
-+struct PanelDrag(String);
++pub(crate) struct PanelDrag(pub(crate) String);
 +
 +fn group(name: &str) -> (&'static [Tool], &'static [Tool]) {
 +    DRAFTING.iter().find(|(n, _, _)| *n == name).map_or((&[], &[]), |(_, large, small)| (large, small))
@@ -2316,9 +2702,10 @@ index 0000000..ae87b80
 +    order
 +}
 +
-+/// Where a drop at `x` goes among the Ribbon's panels: the index of the first panel whose middle
-+/// is right of `x` (left half before it, right half after it), else the end.
-+fn insertion_index(rects: &[(String, Rect)], x: f32) -> usize {
++/// Where a drop at `x` goes among the Ribbon's panels (or the palettes docked in the Classic
++/// toolbar): the index of the first panel whose middle is right of `x` (left half before it, right
++/// half after it), else the end.
++pub(crate) fn insertion_index(rects: &[(String, Rect)], x: f32) -> usize {
 +    for (i, (_, rect)) in rects.iter().enumerate() {
 +        if x < rect.center().x {
 +            return i;
@@ -2350,6 +2737,8 @@ index 0000000..ae87b80
 +const SMALL: f32 = 19.0;
 +const LABEL_H: f32 = 14.0;
 +const BODY_H: f32 = SMALL * 3.0 + 4.0;
++/// Height of a docked palette panel: its body and the name label along the bottom.
++pub(crate) const DOCKED_H: f32 = BODY_H + LABEL_H;
 +/// Width of the reserved `×` (float the palette) area at the right of a docked palette panel.
 +const X_W: f32 = 18.0;
 +
@@ -2472,50 +2861,13 @@ index 0000000..ae87b80
 +                            // × or dragging it out floats it again, and dragging it (by its body or
 +                            // its name label) left or right moves it among the Ribbon's panels.
 +                            ui.add_space(6.0);
-+                            let pid = panel.id();
-+                            let w = docked_width(panel);
-+                            let height = BODY_H + LABEL_H;
-+                            let (rect, resp) = ui.allocate_exact_size(vec2(w, height), Sense::click_and_drag());
-+                            let fill = if resp.dragged() {
-+                                t.tab_active
-+                            } else if resp.hovered() {
-+                                t.control_hover.gamma_multiply(0.3)
-+                            } else {
-+                                t.panel
-+                            };
-+                            ui.painter().rect_filled(rect, 3.0, fill);
-+                            if resp.dragged() || resp.hovered() {
-+                                ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-+                            }
-+                            if resp.drag_started() || (resp.dragged() && !egui::DragAndDrop::has_payload_of_type::<PanelDrag>(ui.ctx())) {
-+                                egui::DragAndDrop::set_payload(ui.ctx(), PanelDrag(pid.to_string()));
-+                            }
-+                            let content = Rect::from_min_max(
-+                                pos2(rect.left() + 4.0, rect.top() + 2.0),
-+                                pos2(rect.right() - X_W, rect.top() + BODY_H - 1.0),
-+                            );
-+                            ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| docked_body(app, ui, panel, content.size()));
-+                            // The × at the top right floats the palette as a window again.
-+                            let xr = Rect::from_min_size(pos2(rect.right() - X_W + 1.0, rect.top() + 2.0), vec2(16.0, 16.0));
-+                            let xresp = ui.interact(xr, ui.scope_id().with(("ribbon_float", pid)), Sense::click());
-+                            let xcol = if xresp.hovered() { t.accent } else { t.text_dim };
-+                            ui.painter().text(xr.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(15.0), xcol);
-+                            icons::describe_control(ui, &xresp, "Float Palette", None, false);
-+                            if xresp.on_hover_text(crate::tl!("Float Palette")).clicked() {
++                            let (rect, floated) = docked_palette_panel(app, ui, panel);
++                            if let Some(panel) = floated {
 +                                undock = Some(panel);
 +                            }
-+                            let lr = Rect::from_min_max(pos2(rect.left(), rect.bottom() - LABEL_H), rect.max);
-+                            ui.painter().text(
-+                                lr.center(),
-+                                egui::Align2::CENTER_CENTER,
-+                                crate::i18n::t(panel.label()),
-+                                egui::FontId::proportional(11.5),
-+                                t.text_dim,
-+                            );
-+                            let _ = resp.on_hover_text(crate::tl!("Drag to reorder · × floats the palette"));
-+                            rects.push((pid.to_string(), rect));
++                            rects.push((panel.id().to_string(), rect));
 +                            ui.add_space(6.0);
-+                            let (sr, _) = ui.allocate_exact_size(vec2(1.0, height), Sense::hover());
++                            let (sr, _) = ui.allocate_exact_size(vec2(1.0, DOCKED_H), Sense::hover());
 +                            ui.painter().vline(sr.center().x, sr.y_range(), Stroke::new(1.0, t.border));
 +                        }
 +                    }
@@ -2599,6 +2951,54 @@ index 0000000..ae87b80
 +    }
 +}
 +
++/// A palette docked in a top bar — the Ribbon's palette panel, or the same panel in the Classic
++/// toolbar's docked band: the palette's own compact content in a `docked_width` wide panel, a ×
++/// at the top right that floats the palette as a window again and its name along the bottom.
++/// Dragging the panel sets the [`PanelDrag`] payload so the bar can reorder it, or float it again
++/// when it is dropped outside the bar. Returns the panel's rect and the palette when × was pressed.
++pub(crate) fn docked_palette_panel(app: &mut CadApp, ui: &mut egui::Ui, panel: Panel) -> (Rect, Option<Panel>) {
++    let t = Tokens::get();
++    let pid = panel.id();
++    let w = docked_width(panel);
++    let (rect, resp) = ui.allocate_exact_size(vec2(w, DOCKED_H), Sense::click_and_drag());
++    let fill = if resp.dragged() {
++        t.tab_active
++    } else if resp.hovered() {
++        t.control_hover.gamma_multiply(0.3)
++    } else {
++        t.panel
++    };
++    ui.painter().rect_filled(rect, 3.0, fill);
++    if resp.dragged() || resp.hovered() {
++        ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
++    }
++    if resp.drag_started() || (resp.dragged() && !egui::DragAndDrop::has_payload_of_type::<PanelDrag>(ui.ctx())) {
++        egui::DragAndDrop::set_payload(ui.ctx(), PanelDrag(pid.to_string()));
++    }
++    let content = Rect::from_min_max(pos2(rect.left() + 4.0, rect.top() + 2.0), pos2(rect.right() - X_W, rect.top() + BODY_H - 1.0));
++    ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| docked_body(app, ui, panel, content.size()));
++    // The × at the top right floats the palette as a window again.
++    let xr = Rect::from_min_size(pos2(rect.right() - X_W + 1.0, rect.top() + 2.0), vec2(16.0, 16.0));
++    let xresp = ui.interact(xr, ui.scope_id().with(("ribbon_float", pid)), Sense::click());
++    let xcol = if xresp.hovered() { t.accent } else { t.text_dim };
++    ui.painter().text(xr.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(15.0), xcol);
++    icons::describe_control(ui, &xresp, "Float Palette", None, false);
++    let mut floated = None;
++    if xresp.on_hover_text(crate::tl!("Float Palette")).clicked() {
++        floated = Some(panel);
++    }
++    let lr = Rect::from_min_max(pos2(rect.left(), rect.bottom() - LABEL_H), rect.max);
++    ui.painter().text(
++        lr.center(),
++        egui::Align2::CENTER_CENTER,
++        crate::i18n::t(panel.label()),
++        egui::FontId::proportional(11.5),
++        t.text_dim,
++    );
++    let _ = resp.on_hover_text(crate::tl!("Drag to reorder · × floats the palette"));
++    (rect, floated)
++}
++
 +/// The compact body of a palette docked in the Ribbon: the palette's own controls, laid out for
 +/// the Ribbon's height instead of the floating window's column.
 +fn docked_body(app: &mut CadApp, ui: &mut egui::Ui, panel: Panel, size: egui::Vec2) {
@@ -2615,13 +3015,13 @@ index 0000000..ae87b80
 +    }
 +}
 +
-+/// Take a palette out of the Ribbon and float it again: at `at` when it was dragged out and
-+/// dropped there, else at the place its floating window had before it was docked, or a default
-+/// spot under the Ribbon.
-+fn float_palette(app: &mut CadApp, ctx: &egui::Context, panel: Panel, at: Option<egui::Pos2>) {
++/// Take a palette out of the top bar (the Ribbon or the Classic toolbar) and float it again: at
++/// `at` when it was dragged out and dropped there, else at the place its floating window had
++/// before it was docked, or a default spot under the bar.
++pub(crate) fn float_palette(app: &mut CadApp, ctx: &egui::Context, panel: Panel, at: Option<egui::Pos2>) {
 +    app.ui.ribbon_docked_panels.retain(|id| id != panel.id());
 +    let screen = ctx.content_rect();
-+    let ribbon_bottom = app.ui.ribbon_rect.map_or(screen.top() + 96.0, |r| r.bottom());
++    let ribbon_bottom = app.ui.ribbon_rect.or(app.ui.classic_rect).map_or(screen.top() + 96.0, |r| r.bottom());
 +    let size = vec2(288.0, 340.0);
 +    let fallback = Rect::from_min_size(
 +        pos2((screen.right() - size.x - 16.0).max(screen.left()), (ribbon_bottom + 24.0).min((screen.bottom() - 120.0).max(screen.top()))),
@@ -2968,10 +3368,10 @@ index 3c95b7a..001ab95 100644
 +}
 diff --git a/crates/ui-egui/tests/it/ribbon_home.rs b/crates/ui-egui/tests/it/ribbon_home.rs
 new file mode 100644
-index 0000000..9f880b5
+index 0000000..420e3e7
 --- /dev/null
 +++ b/crates/ui-egui/tests/it/ribbon_home.rs
-@@ -0,0 +1,279 @@
+@@ -0,0 +1,361 @@
 +//! The Ribbon is on by default and palette panels dock into it (`ribbonDockedPanels`);
 +//! `showRibbon: false` switches to the AutoCAD 2008 Classic style with its small top toolbars.
 +//! The Home tab panels' buttons start the same commands as the Tool Sets (#306, #1492).
@@ -3113,10 +3513,9 @@ index 0000000..9f880b5
 +    assert_eq!(harness.state().session.running.as_ref().map(|r| r.id.as_str()), Some("line"));
 +}
 +
-+/// Rest a finger on the Classic toolbar icon `from` for the long press (0.75 s at the harness's
-+/// 0.25 s step), carry it to `target` and release there.
-+fn long_press_drag(harness: &mut Harness<'static, CadApp>, from: &str, target: egui::Pos2) {
-+    let a = harness.get_by_role_and_label(Role::Button, from).rect().center();
++/// Rest a finger at `a` for the long press (0.75 s at the harness's 0.25 s step), carry it to
++/// `target` and release there.
++fn long_press_drag_from(harness: &mut Harness<'static, CadApp>, a: egui::Pos2, target: egui::Pos2) {
 +    harness.hover_at(a);
 +    harness.run_steps(1);
 +    harness.drag_at(a);
@@ -3128,6 +3527,89 @@ index 0000000..9f880b5
 +    harness.run_steps(2);
 +}
 +
++/// Rest a finger on the Classic toolbar icon `from` for the long press (0.75 s at the harness's
++/// 0.25 s step), carry it to `target` and release there.
++fn long_press_drag(harness: &mut Harness<'static, CadApp>, from: &str, target: egui::Pos2) {
++    let a = harness.get_by_role_and_label(Role::Button, from).rect().center();
++    long_press_drag_from(harness, a, target);
++}
++
++#[test]
++fn the_classic_properties_toolbar_and_layer_drop_down_drag_as_their_own_groups() {
++    // The Properties toolbar (the colour and linetype drop-downs, the group checked in the
++    // screenshot) is a movable group: carry it from row 1 to before Standard.
++    let mut props = harness(false);
++    let color = props.get_by_role_and_label(Role::Button, "■ ByLayer").rect().center();
++    let new = props.get_by_role_and_label(Role::Button, "New Drawing").rect();
++    long_press_drag_from(&mut props, color, pos2(new.left() + 3.0, new.center().y));
++    let order = props.state().ui.classic_toolbar_order.clone();
++    assert_eq!(order.row1, ["props", "standard", "layerCombo"], "{order:?}");
++    assert_eq!(order.row2, ["draw", "modify", "annotate"]);
++    // The moved Properties toolbar now sits left of the Standard icons (New Drawing).
++    let color = props.get_by_role_and_label(Role::Button, "■ ByLayer").rect();
++    let new = props.get_by_role_and_label(Role::Button, "New Drawing").rect();
++    assert!(color.center().x < new.center().x, "the Properties toolbar sits left of Standard after the move");
++    // A plain click still opens the colour drop-down (a click is not a group drag).
++    props.get_by_role_and_label(Role::Button, "■ ByLayer").click();
++    props.run_steps(3);
++    assert!(props.query_by_role_and_label(Role::Button, "Red").is_some(), "the colour drop-down opens on a click");
++
++    // The current-layer drop-down is a movable group of its own: carry it to the end of row 2.
++    let mut layer = harness(false);
++    let combo = layer.get_by_role_and_label(Role::ComboBox, "0").rect().center();
++    let table = layer.get_by_role_and_label(Role::Button, "Table").rect();
++    long_press_drag_from(&mut layer, combo, pos2(table.right() + 6.0, table.center().y));
++    let order = layer.state().ui.classic_toolbar_order.clone();
++    assert_eq!(order.row1, ["standard", "props"]);
++    assert_eq!(order.row2, ["draw", "modify", "annotate", "layerCombo"], "{order:?}");
++    // It still shows the current layer where it now sits, and survives a restart.
++    let combo = layer.get_by_role_and_label(Role::ComboBox, "0").rect();
++    assert!(combo.center().x > table.center().x, "the layer drop-down sits right of Annotation after the move");
++    let mut restarted = CadApp::new(Session::default(), Services::default());
++    restarted.load_profile(&layer.state().profile_json());
++    assert_eq!(restarted.ui.classic_toolbar_order, order);
++
++    // Only the fixed Ribbon switch stays put: dropping a group on it changes nothing.
++    let mut fixed = harness(false);
++    let before = fixed.state().ui.classic_toolbar_order.clone();
++    let combo = fixed.get_by_role_and_label(Role::ComboBox, "0").rect().center();
++    let switch = fixed.get_by_role_and_label(Role::Button, "Ribbon Style").rect().center();
++    long_press_drag_from(&mut fixed, combo, switch);
++    assert_eq!(fixed.state().ui.classic_toolbar_order, before);
++    assert!(!fixed.state().ui.show_ribbon, "the drop did not press the switch");
++}
++
++#[test]
++fn palettes_docked_in_the_classic_toolbars_show_there_and_float_again() {
++    let mut harness = harness(false);
++    harness.state_mut().run("ui.hidepalettes", serde_json::Value::Null).unwrap();
++    harness.run_steps(3);
++    assert!(!harness.state().ui.show_palettes && harness.state().ui.open_palettes.is_empty());
++    // Dock Layers and Blocks in the Classic toolbars (the same ribbonDockedPanels list the Ribbon
++    // docks into): both palettes show as panels of the Classic top bar, closed in the dock.
++    harness.state_mut().ui.ribbon_docked_panels = vec!["layers".into(), "blocks".into()];
++    harness.run_steps(5);
++    assert_eq!(harness.get_all_by_role_and_label(Role::Button, "Float Palette").count(), 2, "Layers and Blocks are docked as two Classic toolbar panels");
++    assert!(!harness.state().ui.docking.layout().contains(&cadcraft_ui_egui::docking::Panel::Layers));
++    assert!(!harness.state().ui.docking.layout().contains(&cadcraft_ui_egui::docking::Panel::Blocks));
++    // The docked panels sit in a band below the two icon rows.
++    let float = harness.get_all_by_role_and_label(Role::Button, "Float Palette").next().unwrap().rect();
++    let line = harness.get_by_role_and_label(Role::Button, "Line").rect();
++    assert!(float.top() > line.bottom(), "the docked palette is under the two toolbar rows");
++    // The × floats a palette as a window again: it leaves the docked list and reopens in the dock.
++    harness.get_all_by_role_and_label(Role::Button, "Float Palette").next().unwrap().click();
++    harness.run_steps(3);
++    assert_eq!(harness.state().ui.ribbon_docked_panels, vec!["blocks".to_string()]);
++    assert!(harness.state().ui.docking.layout().contains(&cadcraft_ui_egui::docking::Panel::Layers), "the × floats Layers again");
++    assert_eq!(harness.get_all_by_role_and_label(Role::Button, "Float Palette").count(), 1);
++    // Switching to the Ribbon keeps the remaining docked palette docked there.
++    harness.get_by_role_and_label(Role::Button, "Ribbon Style").click();
++    harness.run_steps(5);
++    assert!(harness.state().ui.show_ribbon);
++    assert_eq!(harness.state().ui.ribbon_docked_panels, vec!["blocks".to_string()]);
++    assert_eq!(harness.get_all_by_role_and_label(Role::Button, "Float Palette").count(), 1, "Blocks is still docked in the Ribbon");
++}
++
 +#[test]
 +fn long_pressing_a_classic_icon_drags_its_group_and_dropping_between_groups_moves_it() {
 +    // Same row: Draw carried from the first place of row 2 to the end, right of Annotation.
@@ -3135,7 +3617,7 @@ index 0000000..9f880b5
 +    let table = same_row.get_by_role_and_label(Role::Button, "Table").rect();
 +    long_press_drag(&mut same_row, "Line", pos2(table.right() + 6.0, table.center().y));
 +    let order = same_row.state().ui.classic_toolbar_order.clone();
-+    assert_eq!(order.row1, ["standard"]);
++    assert_eq!(order.row1, ["standard", "props", "layerCombo"]);
 +    assert_eq!(order.row2, ["modify", "annotate", "draw"], "{order:?}");
 +    // The icons still work after the move: Circle (a Draw group tool) starts CIRCLE.
 +    same_row.get_by_role_and_label(Role::Button, "Circle").click();
@@ -3147,7 +3629,7 @@ index 0000000..9f880b5
 +    let new = across.get_by_role_and_label(Role::Button, "New Drawing").rect();
 +    long_press_drag(&mut across, "Line", pos2(new.left() + 4.0, new.center().y));
 +    let order = across.state().ui.classic_toolbar_order.clone();
-+    assert_eq!(order.row1, ["draw", "standard"]);
++    assert_eq!(order.row1, ["draw", "standard", "props", "layerCombo"]);
 +    assert_eq!(order.row2, ["modify", "annotate"]);
 +    // Draw now sits left of Standard: its Line icon is left of the New Drawing icon.
 +    let line = across.get_by_role_and_label(Role::Button, "Line").rect();

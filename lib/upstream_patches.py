@@ -691,10 +691,12 @@ elif app == "cadcraft":
     # written against a later main than the stable tag. patches/cadcraft-ribbon-2704.patch is the
     # PR rebased onto v0.22.1: only lib.rs (the module list and the draw() call) and options.rs
     # (parse/report/profile plumbing) needed new context, the rest applied unchanged. The Ribbon
-    # default is turned ON (종운: the two side panels are inconvenient) and the Android launcher
-    # hides the left Tool Sets and right Layers/Properties panels while the Ribbon is shown. Applied
-    # only while the v0.22.1 anchors are present; a newer stable tag that moved those lines is
-    # reported as a miss and the build carries on without it (never breaks the DWG fix).
+    # default is turned ON (종운: the two side panels are inconvenient), palettes dock into the Ribbon
+    # or the Classic toolbars, and the Android launcher hides the left Tool Sets and right
+    # Layers/Properties panels on a launch unless the Properties palette was recorded open
+    # (openPalettes; only Properties keeps its open state). Applied only while the v0.22.1 anchors
+    # are present; a newer stable tag that moved those lines is reported as a miss and the build
+    # carries on without it (never breaks the DWG fix).
     ribbon_lib = read("crates/ui-egui/src/lib.rs")
     if "pub mod ribbon;" not in ribbon_lib:
         ribbon_patch = ROOT / "patches" / "cadcraft-ribbon-2704.patch"
