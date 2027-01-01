@@ -81,6 +81,45 @@ index 59733cd..881a73d 100644
  #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
  enum Tab {
      #[default]
+diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
+index 07c8d5d..094b95c 100644
+--- a/crates/ui-egui/src/canvas.rs
++++ b/crates/ui-egui/src/canvas.rs
+@@ -503,7 +503,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
+             masked = gpu && f.outline.is_some();
+         }
+         if app.canvas.gpu.is_some() {
+-            draw_list_gpu(&mut app.canvas, painter, &xf_paper, bg, app.session.settings.lwdisplay);
++            draw_list_gpu(&mut app.canvas, painter, &xf_paper, bg, app.session.settings.lwdisplay, app.ui.texture_cache);
+         } else if let Some(list) = &app.canvas.list {
+             draw_list(painter, &xf_paper, list, bg, app.session.settings.lwdisplay);
+         }
+@@ -555,7 +555,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
+                     let list_id = c.vp_sel.list_gen | 1 << 63;
+                     let stencil = if masked { crate::gpu::Stencil::Inside } else { crate::gpu::Stencil::Off };
+                     let hl = (&mut c.hl_key, &c.hl_slot, &mut c.hl_origin, &mut c.hl_infinite);
+-                    draw_highlight_gpu(&clipped, &xf, list, list_id, all, sel, t.selection, look, hl, stencil);
++                    draw_highlight_gpu(&clipped, &xf, list, list_id, all, sel, t.selection, look, hl, stencil, app.ui.texture_cache);
+                     draw_highlight(&clipped, &xf, list, &c.hl_infinite, t.selection, look);
+                 } else {
+                     draw_highlight(&clipped, &xf, list, &all(), t.selection, look);
+@@ -602,6 +602,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
+                     look,
+                     hl,
+                     crate::gpu::Stencil::Off,
++                    app.ui.texture_cache,
+                 );
+                 draw_highlight(painter, &xf, list, hl_infinite, t.selection, look);
+             } else {
+@@ -1470,7 +1471,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
+         if let Ok(st) = app.session.state() {
+             let serial = app.session.clipboard_source.as_ref().map_or(0, |c| c.serial);
+             let transparency = app.session.settings.transparency_display;
+-            draw_drag_gpu(&mut app.canvas, painter, &xf, &st.doc, &drag, (&app.session.clipboard, serial), bg, transparency);
++            draw_drag_gpu(&mut app.canvas, painter, &xf, &st.doc, &drag, (&app.session.clipboard, serial), bg, transparency, app.ui.texture_cache);
+             let list = rebuilt_preview(&st.doc, extra.iter(), scale);
+             draw_list(painter, &xf, &list, bg, false);
+         }
 diff --git a/crates/ui-egui/src/canvas/cursor.rs b/crates/ui-egui/src/canvas/cursor.rs
 index 51206c6..becda90 100644
 --- a/crates/ui-egui/src/canvas/cursor.rs
@@ -97,10 +136,90 @@ index 51206c6..becda90 100644
      let picking_in_cmd = pickbox && app.session.current_prompt().is_some_and(|pr| pr.picks_objects());
      let pb = if pickbox { pickbox_half(app.session.settings.pickbox).or(picking_in_cmd.then_some(1.5)) } else { None };
      let gap = pb.unwrap_or(0.0);
+diff --git a/crates/ui-egui/src/canvas/draw.rs b/crates/ui-egui/src/canvas/draw.rs
+index 27de628..c4e4561 100644
+--- a/crates/ui-egui/src/canvas/draw.rs
++++ b/crates/ui-egui/src/canvas/draw.rs
+@@ -196,6 +196,7 @@ pub(crate) fn draw_list(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Rgb,
+ /// selected line and tessellating it as egui shapes each frame made large selections sluggish.
+ /// `prims`: the selection's primitives in `list`, asked for only when the vertex data is rebuilt.
+ /// `stencil`: [`crate::gpu::Stencil::Inside`] keeps it inside a clipped viewport's outline.
++/// `cache`: keep the highlight in the GPU's offscreen layer cache while it is unchanged.
+ #[allow(clippy::too_many_arguments)]
+ pub(super) fn draw_highlight_gpu(
+     p: &egui::Painter,
+@@ -208,6 +209,7 @@ pub(super) fn draw_highlight_gpu(
+     look: Look,
+     hl: (&mut Option<u64>, &crate::gpu::MeshSlot, &mut Vec2, &mut Vec<usize>),
+     stencil: crate::gpu::Stencil,
++    cache: bool,
+ ) {
+     let (hl_key, hl_slot, hl_origin, hl_infinite) = hl;
+     let hl_hash = |o: Vec2| {
+@@ -243,6 +245,7 @@ pub(super) fn draw_highlight_gpu(
+             xform: xf.gpu_xform(*hl_origin, Mat3::IDENTITY),
+             dash: if look.dashed { 10.0 } else { 0.0 },
+             stencil,
++            cache,
+         },
+     ));
+ }
+@@ -254,6 +257,7 @@ pub(super) fn draw_highlight_gpu(
+ /// overflow the GPU buffer limit.
+ /// `clipboard` is the session's clipboard and its serial (dragged when `drag.clipboard`, by PASTE).
+ /// `transparency`: TRANSPARENCYDISPLAY (dragged objects keep their transparency).
++/// `cache`: keep the preview in the GPU's offscreen layer cache while it is unchanged.
+ #[allow(clippy::too_many_arguments)]
+ pub(super) fn draw_drag_gpu(
+     c: &mut CanvasState,
+@@ -264,6 +268,7 @@ pub(super) fn draw_drag_gpu(
+     clipboard: (&[cadcraft_doc::Entity], u64),
+     bg: Rgb,
+     transparency: bool,
++    cache: bool,
+ ) {
+     // Tessellate for a power-of-two zoom band so zooming mid-drag rebuilds only every 2x.
+     let band = xf.scale.max(1e-300).log2().round() as i32;
+@@ -307,6 +312,7 @@ pub(super) fn draw_drag_gpu(
+             xform: xf.gpu_xform(o, drag.matrix),
+             dash: 0.0,
+             stencil: crate::gpu::Stencil::Off,
++            cache,
+         },
+     ));
+ }
+@@ -321,7 +327,9 @@ pub(super) fn list_mesh_key(key: &ListKey, list_gen: u64, origin: Vec2, bg: Rgb,
+ 
+ /// Draw the display list through the GPU paint callback (uploading it when it changed), plus
+ /// the infinite lines, which are clipped to the view on the CPU every frame.
+-pub(super) fn draw_list_gpu(c: &mut CanvasState, p: &egui::Painter, xf: &Xf, bg: Rgb, lwdisplay: bool) {
++/// `cache`: keep the drawing in the GPU's offscreen layer cache while the view and the drawing
++/// are unchanged (an idle or hover-only frame then draws one textured triangle).
++pub(super) fn draw_list_gpu(c: &mut CanvasState, p: &egui::Painter, xf: &Xf, bg: Rgb, lwdisplay: bool, cache: bool) {
+     let Some(list) = &c.list else { return };
+     let view_height = f64::from(xf.rect.height()) / xf.scale.max(1e-300);
+     let reuse = c.mesh_key == Some(list_mesh_key(&c.key, c.list_gen, c.mesh_origin, bg, lwdisplay))
+@@ -353,6 +361,7 @@ pub(super) fn draw_list_gpu(c: &mut CanvasState, p: &egui::Painter, xf: &Xf, bg:
+             xform: xf.gpu_xform(c.mesh_origin, Mat3::IDENTITY),
+             dash: 0.0,
+             stencil: crate::gpu::Stencil::Off,
++            cache,
+         },
+     ));
+     let mut shapes = Vec::new();
 diff --git a/crates/ui-egui/src/canvas/tests.rs b/crates/ui-egui/src/canvas/tests.rs
-index 15d2dfd..eb342e1 100644
+index 15d2dfd..81a8169 100644
 --- a/crates/ui-egui/src/canvas/tests.rs
 +++ b/crates/ui-egui/src/canvas/tests.rs
+@@ -163,7 +163,7 @@ fn dragged_objects_keep_their_transparency() {
+     // One canvas across the toggle: the cached drag mesh must be rebuilt.
+     let mut c = CanvasState::default();
+     let mut alpha = |transparency: bool| {
+-        draw_drag_gpu(&mut c, &painter, &xf, &d, &drag, (&[], 0), Rgb(0, 0, 0), transparency);
++        draw_drag_gpu(&mut c, &painter, &xf, &d, &drag, (&[], 0), Rgb(0, 0, 0), transparency, false);
+         let mesh = c.drag_slot.lock().unwrap().take().unwrap();
+         // The first line vertex's colour alpha (after its 2 × f32 position).
+         mesh.lines[11]
 @@ -454,6 +454,48 @@ fn cursor_shows_pickbox_only_at_command_object_selection_prompts() {
      assert_eq!(paint(&app), (0, 1), "STRETCH Remove objects prompt");
  }
@@ -150,6 +269,28 @@ index 15d2dfd..eb342e1 100644
  /// Makes the layer "Hidden" and, on Layout1, two viewports over the model: the first freezes
  /// "Hidden", the second freezes nothing. The app is left in paper space.
  fn viewports_freezing_hidden(app: &mut CadApp) -> (String, String) {
+diff --git a/crates/ui-egui/src/canvas/viewport.rs b/crates/ui-egui/src/canvas/viewport.rs
+index 84ce1ed..abb1496 100644
+--- a/crates/ui-egui/src/canvas/viewport.rs
++++ b/crates/ui-egui/src/canvas/viewport.rs
+@@ -206,6 +206,9 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
+             xform: xf.gpu_xform(c.mesh_origin, Mat3::IDENTITY),
+             dash: 0.0,
+             stencil,
++            // Viewport contents follow the viewport every frame (and clipped ones use the
++            // stencil buffer): drawn directly, never cached.
++            cache: false,
+         },
+     ));
+ }
+@@ -261,6 +264,7 @@ fn draw_vp_mask(c: &mut VpContent, p: &egui::Painter, outline: &[Vec2], xf_paper
+             xform: xf_paper.gpu_xform(c.mask_origin, Mat3::IDENTITY),
+             dash: 0.0,
+             stencil: crate::gpu::Stencil::Mask,
++            cache: false,
+         },
+     ));
+ }
 diff --git a/crates/ui-egui/src/classic.rs b/crates/ui-egui/src/classic.rs
 new file mode 100644
 index 0000000..979ea23
@@ -2775,6 +2916,535 @@ index 77676c7..903ebaa 100644
 +        assert!(dock_side_of(app.ui.docking.layout(), Panel::Properties).is_none());
 +    }
  }
+diff --git a/crates/ui-egui/src/gpu.rs b/crates/ui-egui/src/gpu.rs
+index 3d6bf81..7094a1e 100644
+--- a/crates/ui-egui/src/gpu.rs
++++ b/crates/ui-egui/src/gpu.rs
+@@ -14,6 +14,16 @@
+ //!
+ //! Infinite lines (xline/ray) and all overlays stay egui shapes (see `canvas.rs`), and the
+ //! canvas falls back to the CPU path when no wgpu render state was handed to the app.
++//!
++//! Offscreen layer cache: a layer drawn without the stencil buffer (the drawing, the selection
++//! highlight, a drag preview) is rendered when its view changes into a screen-sized texture of
++//! its own in `prepare`; `paint` then composites that texture with one triangle. An idle or
++//! hover-only frame whose view and mesh are unchanged therefore issues no vector draws at all.
++//! The cache key covers every input of the canvas shader (mesh, view offset/scale/centre,
++//! transform, dash, stencil, layer) and the target's pixel size, so panning, zooming, rotating,
++//! editing or resizing re-renders the layer at once. A layer the device cannot hold a texture
++//! for, or `CanvasCallback::cache == false` (Options ▸ Display), draws straight to the target as
++//! before.
+ 
+ use std::sync::{Arc, Mutex};
+ 
+@@ -428,6 +438,26 @@ pub struct CanvasCallback {
+     pub dash: f32,
+     /// How the draw uses the stencil buffer.
+     pub stencil: Stencil,
++    /// Keep this layer in a screen-sized offscreen texture and composite it when the view and the
++    /// mesh are unchanged (Options ▸ Display "Drawing texture cache"; off draws the layer's
++    /// primitives every frame instead). Layers that use the stencil buffer are never cached.
++    pub cache: bool,
++}
++
++impl CanvasCallback {
++    /// The identity of the layer image this callback would draw: every input of the canvas
++    /// shader and the target's pixel size. Any change (view, transform, mesh, dash, stencil,
++    /// layer, surface size) gives a different key, so the cache misses and the layer is redrawn.
++    fn cache_key(&self, pixels_per_point: f32, width: u32, height: u32) -> u64 {
++        use std::hash::{Hash, Hasher};
++        let mut h = std::collections::hash_map::DefaultHasher::new();
++        (self.key, self.layer, self.stencil as u8).hash(&mut h);
++        for v in self.xform.into_iter().chain(self.offset).chain(self.center).chain([self.scale, self.dash, pixels_per_point]) {
++            v.to_bits().hash(&mut h);
++        }
++        (width, height).hash(&mut h);
++        h.finish()
++    }
+ }
+ 
+ /// How a [`CanvasCallback`] uses the stencil buffer ([`GpuTarget::stencil`]): a clipped
+@@ -480,6 +510,23 @@ struct Layer {
+     tris: Vec<Batch>,
+     quads: Vec<Batch>,
+     breaks: Vec<[usize; 3]>,
++    /// Cache key of the layer's offscreen texture (or of the attempt that could not make one: an
++    /// empty layer, or a surface too large for the device), so it is not retried every frame.
++    cache_key: Option<u64>,
++    /// Screen-sized offscreen texture holding this layer's rendered pixels.
++    cache: Option<LayerCache>,
++    /// The `Resources::frame` in which this layer last rendered into its cache texture; a layer
++    /// that stops drawing has its texture released.
++    cache_frame: u64,
++}
++
++/// One layer's rendered pixels kept between frames: a screen-sized texture, the view that renders
++/// into it and samples it, and the bind group of the full-screen composite.
++struct LayerCache {
++    key: u64,
++    width: u32,
++    height: u32,
++    bind_group: wgpu::BindGroup,
+ }
+ 
+ struct Resources {
+@@ -488,8 +535,28 @@ struct Resources {
+     quad_pipeline: wgpu::RenderPipeline,
+     /// With a stencil buffer: the pipelines of [`Stencil::Mask`] and [`Stencil::Inside`].
+     clipped: Option<ClipPipelines>,
++    /// The three canvas pipelines without any depth-stencil state, for the offscreen cache
++    /// texture (a plain colour target, even when the window's target has a stencil buffer).
++    cache_pipelines: CachePipelines,
++    /// The full-screen textured triangle that composites a cached layer onto the canvas.
++    composite_pipeline: wgpu::RenderPipeline,
++    /// `(texture, sampler)` bind group layout of [`Self::composite_pipeline`].
++    composite_layout: wgpu::BindGroupLayout,
++    /// Nearest sampler: a cached layer is sampled at exact pixels.
++    sampler: wgpu::Sampler,
++    /// Colour format of the canvas target; the cache texture has the same format.
++    format: wgpu::TextureFormat,
+     linear_out: bool,
+     layers: Vec<Layer>,
++    /// Bumped on each drawing-layer `prepare`, to release the cache textures of layers that
++    /// stopped drawing.
++    frame: u64,
++}
++
++struct CachePipelines {
++    line: wgpu::RenderPipeline,
++    tri: wgpu::RenderPipeline,
++    quad: wgpu::RenderPipeline,
+ }
+ 
+ struct ClipPipelines {
+@@ -591,6 +658,37 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
+ }
+ "#;
+ 
++/// Full-screen composite of a cached layer: one triangle over the whole target, sampling the
++/// layer texture at the same pixels. The texture already holds the premultiplied colour the
++/// canvas shader writes, so the fragment returns it unchanged and the pipeline's premultiplied
++/// blend puts it over the canvas background exactly as drawing the layer directly would.
++const COMPOSITE_SHADER: &str = r#"
++@group(0) @binding(0) var tex: texture_2d<f32>;
++@group(0) @binding(1) var samp: sampler;
++
++struct VOut {
++    @builtin(position) pos: vec4<f32>,
++    @location(0) uv: vec2<f32>,
++};
++
++@vertex
++fn vs_composite(@builtin(vertex_index) vi: u32) -> VOut {
++    // One triangle covering the screen: (-1, -1), (3, -1), (-1, 3) in clip space.
++    let p = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
++    let clip = p * 2.0 - vec2<f32>(1.0, 1.0);
++    var o: VOut;
++    o.pos = vec4<f32>(clip, 0.0, 1.0);
++    // Texture coordinates: (0, 0) is the top-left texel, as the canvas shader renders it.
++    o.uv = vec2<f32>(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
++    return o;
++}
++
++@fragment
++fn fs_composite(v: VOut) -> @location(0) vec4<f32> {
++    return textureSample(tex, samp, v.uv);
++}
++"#;
++
+ fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+     const ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x2, 1 => Unorm8x4];
+     wgpu::VertexBufferLayout { array_stride: VERTEX_SIZE as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &ATTRS }
+@@ -629,7 +727,19 @@ impl Resources {
+                 layout: &bgl,
+                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
+             });
+-            Layer { uniform, bind_group, key: None, uploads: 0, lines: Vec::new(), tris: Vec::new(), quads: Vec::new(), breaks: Vec::new() }
++            Layer {
++                uniform,
++                bind_group,
++                key: None,
++                uploads: 0,
++                lines: Vec::new(),
++                tris: Vec::new(),
++                quads: Vec::new(),
++                breaks: Vec::new(),
++                cache_key: None,
++                cache: None,
++                cache_frame: 0,
++            }
+         };
+         // A render pass with a stencil buffer needs every pipeline to name its format; only the
+         // clipped-viewport pipelines read or write it.
+@@ -655,7 +765,7 @@ impl Resources {
+                 wgpu::DepthStencilState { format, depth_write_enabled: None, depth_compare: None, stencil, bias: wgpu::DepthBiasState::default() }
+             })
+         };
+-        let pipeline = |label: &str, vs: &str, topology: wgpu::PrimitiveTopology, buffer: wgpu::VertexBufferLayout<'static>, s: Stencil| {
++        let pipeline = |label: &str, vs: &str, topology: wgpu::PrimitiveTopology, buffer: wgpu::VertexBufferLayout<'static>, s: Stencil, ds: Option<wgpu::DepthStencilState>| {
+             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                 label: Some(label),
+                 layout: Some(&layout),
+@@ -666,7 +776,7 @@ impl Resources {
+                     compilation_options: Default::default(),
+                 },
+                 primitive: wgpu::PrimitiveState { topology, ..Default::default() },
+-                depth_stencil: stencil_state(s),
++                depth_stencil: ds,
+                 multisample: wgpu::MultisampleState { count: 1, mask: !0, alpha_to_coverage_enabled: false },
+                 fragment: Some(wgpu::FragmentState {
+                     module: &module,
+@@ -682,19 +792,92 @@ impl Resources {
+                 cache: None,
+             })
+         };
++        // Composite of a cached layer: one textured triangle with the same premultiplied blend
++        // as the canvas pipelines (and the target's depth-stencil state, when it has one).
++        let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
++            label: Some("cad_canvas_cache"),
++            entries: &[
++                wgpu::BindGroupLayoutEntry {
++                    binding: 0,
++                    visibility: wgpu::ShaderStages::FRAGMENT,
++                    ty: wgpu::BindingType::Texture {
++                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
++                        view_dimension: wgpu::TextureViewDimension::D2,
++                        multisampled: false,
++                    },
++                    count: None,
++                },
++                wgpu::BindGroupLayoutEntry {
++                    binding: 1,
++                    visibility: wgpu::ShaderStages::FRAGMENT,
++                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
++                    count: None,
++                },
++            ],
++        });
++        let composite_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
++            label: Some("cad_canvas_cache"),
++            source: wgpu::ShaderSource::Wgsl(COMPOSITE_SHADER.into()),
++        });
++        let composite_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
++            label: Some("cad_canvas_cache"),
++            bind_group_layouts: &[Some(&composite_layout)],
++            immediate_size: 0,
++        });
++        let composite_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
++            label: Some("cad_canvas_cache_composite"),
++            layout: Some(&composite_pipeline_layout),
++            vertex: wgpu::VertexState {
++                module: &composite_module,
++                entry_point: Some("vs_composite"),
++                buffers: &[],
++                compilation_options: Default::default(),
++            },
++            primitive: wgpu::PrimitiveState::default(),
++            depth_stencil: stencil_state(Stencil::Off),
++            multisample: wgpu::MultisampleState { count: 1, mask: !0, alpha_to_coverage_enabled: false },
++            fragment: Some(wgpu::FragmentState {
++                module: &composite_module,
++                entry_point: Some("fs_composite"),
++                targets: &[Some(wgpu::ColorTargetState {
++                    format: target.format,
++                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
++                    write_mask: wgpu::ColorWrites::ALL,
++                })],
++                compilation_options: Default::default(),
++            }),
++            multiview_mask: None,
++            cache: None,
++        });
++        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
++            label: Some("cad_canvas_cache"),
++            mag_filter: wgpu::FilterMode::Nearest,
++            min_filter: wgpu::FilterMode::Nearest,
++            ..Default::default()
++        });
+         use wgpu::PrimitiveTopology::{LineList, TriangleList};
+         Resources {
+-            line_pipeline: pipeline("cad_lines", "vs_line", LineList, vertex_layout(), Stencil::Off),
+-            tri_pipeline: pipeline("cad_fills", "vs_line", TriangleList, vertex_layout(), Stencil::Off),
+-            quad_pipeline: pipeline("cad_quads", "vs_quad", TriangleList, instance_layout(), Stencil::Off),
++            line_pipeline: pipeline("cad_lines", "vs_line", LineList, vertex_layout(), Stencil::Off, stencil_state(Stencil::Off)),
++            tri_pipeline: pipeline("cad_fills", "vs_line", TriangleList, vertex_layout(), Stencil::Off, stencil_state(Stencil::Off)),
++            quad_pipeline: pipeline("cad_quads", "vs_quad", TriangleList, instance_layout(), Stencil::Off, stencil_state(Stencil::Off)),
+             clipped: target.stencil.map(|_| ClipPipelines {
+-                mask: pipeline("cad_clip_mask", "vs_line", TriangleList, vertex_layout(), Stencil::Mask),
+-                line: pipeline("cad_clip_lines", "vs_line", LineList, vertex_layout(), Stencil::Inside),
+-                tri: pipeline("cad_clip_fills", "vs_line", TriangleList, vertex_layout(), Stencil::Inside),
+-                quad: pipeline("cad_clip_quads", "vs_quad", TriangleList, instance_layout(), Stencil::Inside),
++                mask: pipeline("cad_clip_mask", "vs_line", TriangleList, vertex_layout(), Stencil::Mask, stencil_state(Stencil::Mask)),
++                line: pipeline("cad_clip_lines", "vs_line", LineList, vertex_layout(), Stencil::Inside, stencil_state(Stencil::Inside)),
++                tri: pipeline("cad_clip_fills", "vs_line", TriangleList, vertex_layout(), Stencil::Inside, stencil_state(Stencil::Inside)),
++                quad: pipeline("cad_clip_quads", "vs_quad", TriangleList, instance_layout(), Stencil::Inside, stencil_state(Stencil::Inside)),
+             }),
++            cache_pipelines: CachePipelines {
++                line: pipeline("cad_cache_lines", "vs_line", LineList, vertex_layout(), Stencil::Off, None),
++                tri: pipeline("cad_cache_fills", "vs_line", TriangleList, vertex_layout(), Stencil::Off, None),
++                quad: pipeline("cad_cache_quads", "vs_quad", TriangleList, instance_layout(), Stencil::Off, None),
++            },
++            composite_pipeline,
++            composite_layout,
++            sampler,
++            format: target.format,
+             linear_out: target.format.is_srgb(),
+             layers: (0..=LAYER_MASK).map(|_| layer()).collect(),
++            frame: 0,
+         }
+     }
+ }
+@@ -803,12 +986,20 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
+         device: &wgpu::Device,
+         queue: &wgpu::Queue,
+         screen: &egui_wgpu::ScreenDescriptor,
+-        _encoder: &mut wgpu::CommandEncoder,
++        encoder: &mut wgpu::CommandEncoder,
+         resources: &mut egui_wgpu::CallbackResources,
+     ) -> Vec<wgpu::CommandBuffer> {
+         let Some(res) = resources.get_mut::<Resources>() else { return Vec::new() };
+-        let linear_out = res.linear_out;
+-        let Some(res) = res.layers.get_mut(self.layer) else { return Vec::new() };
++        let Resources { linear_out, cache_pipelines, composite_layout, sampler, format, layers, frame, .. } = res;
++        let (linear_out, format) = (*linear_out, *format);
++        // The drawing layer is painted first each frame: its prepare starts a new cache frame in
++        // which layers that stopped drawing give their textures back.
++        let new_frame = self.layer == LAYER_DRAWING;
++        if new_frame {
++            *frame = (*frame).wrapping_add(1);
++        }
++        let cur_frame = *frame;
++        let Some(res) = layers.get_mut(self.layer) else { return Vec::new() };
+         if res.key != Some(self.key) {
+             let pending = self.slot.lock().ok().and_then(|mut s| s.take());
+             if let Some(mut m) = pending {
+@@ -833,6 +1024,81 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
+         let e = [tx, ty, 0.0, 0.0];
+         let bytes: Vec<u8> = a.iter().chain(&b).chain(&c).chain(&d).chain(&e).flat_map(|v| v.to_le_bytes()).collect();
+         queue.write_buffer(&res.uniform, 0, &bytes);
++
++        // Offscreen cache: layers drawn without the stencil buffer (the drawing, the selection
++        // highlight, a drag preview) and only while the option is on. On a miss the layer is
++        // rendered into its screen-sized texture here, in the encoder of this frame before
++        // egui's main render pass; on a hit nothing is drawn until `paint` composites the
++        // texture. A surface too large for a texture the device accepts leaves the layer to the
++        // direct path below.
++        if self.stencil == Stencil::Off {
++            if !self.cache {
++                res.cache = None;
++                res.cache_key = None;
++            } else if w > 0 && h > 0 {
++                let key = self.cache_key(ppp, w, h);
++                res.cache_frame = cur_frame;
++                if res.cache_key != Some(key) {
++                    res.cache = None;
++                    res.cache_key = Some(key);
++                    let has_draws = !res.tris.is_empty() || !res.lines.is_empty() || !res.quads.is_empty();
++                    let limit = device.limits().max_texture_dimension_2d;
++                    if has_draws && w <= limit && h <= limit {
++                        let texture = device.create_texture(&wgpu::TextureDescriptor {
++                            label: Some("cad_layer_cache"),
++                            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
++                            mip_level_count: 1,
++                            sample_count: 1,
++                            dimension: wgpu::TextureDimension::D2,
++                            format,
++                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
++                            view_formats: &[],
++                        });
++                        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
++                        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
++                            label: Some("cad_layer_cache"),
++                            layout: &*composite_layout,
++                            entries: &[
++                                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
++                                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&*sampler) },
++                            ],
++                        });
++                        {
++                            // Transparent clear: the texture holds exactly the premultiplied pixels
++                            // the layers write, with nothing underneath until the composite.
++                            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
++                                label: Some("cad_layer_cache"),
++                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
++                                    view: &view,
++                                    depth_slice: None,
++                                    resolve_target: None,
++                                    ops: wgpu::Operations {
++                                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
++                                        store: wgpu::StoreOp::Store,
++                                    },
++                                })],
++                                ..Default::default()
++                            });
++                            pass.set_viewport(0.0, 0.0, w as f32, h as f32, 0.0, 1.0);
++                            pass.set_bind_group(0, &res.bind_group, &[]);
++                            draw_batches(&mut pass, res, &cache_pipelines.tri, &cache_pipelines.line, &cache_pipelines.quad, false);
++                        }
++                        res.cache = Some(LayerCache { key, width: w, height: h, bind_group });
++                    }
++                }
++            }
++        }
++        if new_frame {
++            // Release the texture of a layer that has not drawn for a full frame: a drag preview
++            // after the drag, the selection highlight after deselection, or any layer once the
++            // cache is turned off.
++            for l in layers.iter_mut() {
++                if (l.cache.is_some() || l.cache_key.is_some()) && l.cache_frame.saturating_add(1) < cur_frame {
++                    l.cache = None;
++                    l.cache_key = None;
++                }
++            }
++        }
+         Vec::new()
+     }
+ 
+@@ -848,6 +1114,17 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
+         }
+         // Whole-screen device pixels; egui already set the scissor to the canvas clip rect.
+         pass.set_viewport(0.0, 0.0, sw as f32, sh as f32, 0.0, 1.0);
++        // A cached layer is one textured triangle: no vector draw calls at all. Layers drawn
++        // with the stencil buffer, and a frame whose texture could not be made, draw as before.
++        if self.cache && self.stencil == Stencil::Off {
++            let key = self.cache_key(info.pixels_per_point, sw, sh);
++            if let Some(cache) = res.cache.as_ref().filter(|c| c.key == key && c.width == sw && c.height == sh) {
++                pass.set_pipeline(&shared.composite_pipeline);
++                pass.set_bind_group(0, &cache.bind_group, &[]);
++                pass.draw(0..3, 0..1);
++                return;
++            }
++        }
+         pass.set_bind_group(0, &res.bind_group, &[]);
+         let (tri, line, quad) = match (self.stencil, &shared.clipped) {
+             (Stencil::Off, _) => (&shared.tri_pipeline, &shared.line_pipeline, &shared.quad_pipeline),
+@@ -860,27 +1137,44 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
+         if self.stencil != Stencil::Off {
+             pass.set_stencil_reference(1);
+         }
+-        let mask = self.stencil == Stencil::Mask;
+-        // Draw-order groups split at each wipeout; without wipeouts there is one group.
+-        let total = |bs: &[Batch]| bs.iter().map(|b| b.count as usize).sum::<usize>();
+-        let all = [total(&res.tris), if mask { 0 } else { total(&res.lines) }, if mask { 0 } else { total(&res.quads) }];
+-        let mut from = [0usize; 3];
+-        for to in res.breaks.iter().copied().chain(std::iter::once(all)) {
+-            for (i, (pipeline, batches)) in [(tri, &res.tris), (line, &res.lines), (quad, &res.quads)].into_iter().enumerate() {
+-                let parts = batch_ranges(batches.iter().map(|b| b.count), from[i]..to[i]);
+-                if parts.is_empty() {
+-                    continue;
+-                }
+-                pass.set_pipeline(pipeline);
+-                for (j, r) in parts {
+-                    let Some(b) = batches.get(j) else { continue };
+-                    pass.set_vertex_buffer(0, b.buffer.slice(..));
+-                    // Quads are instanced: six vertices per instance.
+-                    if i == 2 { pass.draw(0..6, r) } else { pass.draw(r, 0..1) }
++        draw_batches(pass, res, tri, line, quad, self.stencil == Stencil::Mask);
++    }
++}
++
++/// Draw `layer`'s uploaded batches into `pass` with the view uniform already bound at group 0:
++/// in each wipeout group fills first, then lines, then wide-line/point quads (none when `mask`,
++/// the stencil-only viewport outline).
++fn draw_batches(
++    pass: &mut wgpu::RenderPass<'_>,
++    layer: &Layer,
++    tri: &wgpu::RenderPipeline,
++    line: &wgpu::RenderPipeline,
++    quad: &wgpu::RenderPipeline,
++    mask: bool,
++) {
++    // Draw-order groups split at each wipeout; without wipeouts there is one group.
++    let total = |bs: &[Batch]| bs.iter().map(|b| b.count as usize).sum::<usize>();
++    let all = [total(&layer.tris), if mask { 0 } else { total(&layer.lines) }, if mask { 0 } else { total(&layer.quads) }];
++    let mut from = [0usize; 3];
++    for to in layer.breaks.iter().copied().chain(std::iter::once(all)) {
++        for (i, (pipeline, batches)) in [(tri, &layer.tris), (line, &layer.lines), (quad, &layer.quads)].into_iter().enumerate() {
++            let parts = batch_ranges(batches.iter().map(|b| b.count), from[i]..to[i]);
++            if parts.is_empty() {
++                continue;
++            }
++            pass.set_pipeline(pipeline);
++            for (j, r) in parts {
++                let Some(b) = batches.get(j) else { continue };
++                pass.set_vertex_buffer(0, b.buffer.slice(..));
++                // Quads are instanced: six vertices per instance.
++                if i == 2 {
++                    pass.draw(0..6, r);
++                } else {
++                    pass.draw(r, 0..1);
+                 }
+             }
+-            from = to;
+         }
++        from = to;
+     }
+ }
+ 
+@@ -1254,4 +1548,63 @@ mod tests {
+         assert!(batch_ranges([4, 4], 3..3).is_empty());
+         assert!(batch_ranges([], 0..5).is_empty());
+     }
++
++    fn cache_callback() -> CanvasCallback {
++        CanvasCallback {
++            key: 7,
++            slot: Arc::default(),
++            offset: [-32.0, 16.0],
++            scale: 2.0,
++            center: [100.0, 200.0],
++            layer: LAYER_DRAWING,
++            xform: IDENTITY_XFORM,
++            dash: 0.0,
++            stencil: Stencil::Off,
++            cache: true,
++        }
++    }
++
++    #[test]
++    fn layer_cache_key_changes_with_every_input_that_changes_the_pixels() {
++        let plain = cache_callback();
++        let base = plain.cache_key(2.0, 1080, 2400);
++        assert_eq!(base, cache_callback().cache_key(2.0, 1080, 2400), "a hover-only frame hits the cache");
++        // Falling back to direct drawing (the option off) is not a cache input: the key stays the
++        // same, and the callback's own flag decides which path draws.
++        let changes: [(&str, fn(&mut CanvasCallback)); 8] = [
++            ("mesh key", |c| c.key = 8),
++            ("layer", |c| c.layer = LAYER_HIGHLIGHT),
++            ("offset", |c| c.offset[0] = -31.0),
++            ("scale", |c| c.scale = 2.5),
++            ("center", |c| c.center[1] = 201.0),
++            ("transform", |c| c.xform[4] = 1.0),
++            ("dash", |c| c.dash = 10.0),
++            ("stencil", |c| c.stencil = Stencil::Inside),
++        ];
++        for (name, change) in changes {
++            let mut c = cache_callback();
++            change(&mut c);
++            assert_ne!(base, c.cache_key(2.0, 1080, 2400), "{name} must miss the cache");
++        }
++        // Surface size and pixels per point come from the frame rather than the callback.
++        assert_ne!(base, plain.cache_key(2.0, 1080, 2401));
++        assert_ne!(base, plain.cache_key(2.0, 1081, 2400));
++        assert_ne!(base, plain.cache_key(2.5, 1080, 2400));
++    }
++
++    #[test]
++    #[allow(clippy::unwrap_used)]
++    fn composite_shader_is_valid_for_webgpu_and_webgl2() {
++        let module = naga::front::wgsl::parse_str(COMPOSITE_SHADER).unwrap();
++        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap();
++        for (stage, entry) in [(naga::ShaderStage::Vertex, "vs_composite"), (naga::ShaderStage::Fragment, "fs_composite")] {
++            let options = naga::back::glsl::Options { version: naga::back::glsl::Version::new_gles(300), ..Default::default() };
++            let pipeline = naga::back::glsl::PipelineOptions { shader_stage: stage, entry_point: entry.into(), multiview: None };
++            let mut out = String::new();
++            let mut w =
++                naga::back::glsl::Writer::new(&mut out, &module, &info, &options, &pipeline, naga::proc::BoundsCheckPolicies::default()).unwrap();
++            w.write().unwrap();
++            assert!(out.contains("#version 300 es"), "{entry}");
++        }
++    }
+ }
 diff --git a/crates/ui-egui/src/i18n/ar.tsv b/crates/ui-egui/src/i18n/ar.tsv
 index dadc311..2c1664c 100644
 --- a/crates/ui-egui/src/i18n/ar.tsv
@@ -2956,7 +3626,7 @@ index ca83a29..367d811 100644
  	Unload	Scarica
  	Unloaded	Scaricato
 diff --git a/crates/ui-egui/src/i18n/ko.tsv b/crates/ui-egui/src/i18n/ko.tsv
-index 2c3b99a..01bbc05 100644
+index 2c3b99a..b60acdf 100644
 --- a/crates/ui-egui/src/i18n/ko.tsv
 +++ b/crates/ui-egui/src/i18n/ko.tsv
 @@ -3,6 +3,7 @@
@@ -2975,7 +3645,7 @@ index 2c3b99a..01bbc05 100644
  	Saved Path	저장된 경로
  	Unload	언로드
  	Unloaded	언로드됨
-@@ -1292,3 +1294,44 @@ menu	Modify	수정
+@@ -1292,3 +1294,46 @@ menu	Modify	수정
  
  # ArtCraft feature naming
  	Additional Tools	추가 도구
@@ -3020,6 +3690,8 @@ index 2c3b99a..01bbc05 100644
 +	Classic Toolbars	클래식 도구 막대
 +	Show All Toolbars	모든 도구 막대 표시
 +	Drop here to create a new row	여기에 놓아 새 줄 만들기
++	Drawing texture cache	도면 텍스처 캐시 사용
++	Keeps the drawing in a screen-sized texture and reuses it while the view and the drawing are unchanged, so moving the cursor stays fast. Turn off to draw every line again each frame.	보는 위치와 도면이 그대로일 때는 도면을 화면 크기 텍스처에 담아 두고 재사용해 커서를 움직여도 빠릅니다. 끄면 매 프레임 모든 선을 다시 그립니다.
 diff --git a/crates/ui-egui/src/i18n/pt_br.tsv b/crates/ui-egui/src/i18n/pt_br.tsv
 index 6e38cc8..b245b8e 100644
 --- a/crates/ui-egui/src/i18n/pt_br.tsv
@@ -3169,7 +3841,7 @@ index 2922934..b9ce136 100644
  	Display plot styles	显示打印样式
  	No plot style tables.	没有打印样式表。
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index d3e5b24..00865d0 100644
+index d3e5b24..00bb485 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
 @@ -28,6 +28,7 @@ pub mod bedit;
@@ -3188,12 +3860,18 @@ index d3e5b24..00865d0 100644
  pub mod save_changed;
  pub mod save_loss;
  pub mod shortcut_menus;
-@@ -112,6 +114,49 @@ pub struct UiState {
+@@ -112,6 +114,55 @@ pub struct UiState {
  
      pub interface_language: i18n::Preference,
      pub show_toolsets: bool,
 +    /// The Ribbon under the menu bar (Home tab). On by default (Options > Display turns it off).
 +    pub show_ribbon: bool,
++    /// Keep each canvas layer (the drawing, the selection highlight, a drag preview) in a
++    /// screen-sized offscreen texture while the view and the drawing are unchanged, so a hover
++    /// or idle frame composites one texture instead of drawing every primitive again (Options ▸
++    /// Display "Drawing texture cache", on by default). Saved in `profile.json` as
++    /// `drawingTextureCache`; off draws every frame directly, as before.
++    pub texture_cache: bool,
 +    /// Palette panels docked into the top bar (the Ribbon's panels or the Classic toolbars' docked
 +    /// band): docking panel ids (`layers`, `properties`, `blocks`, `externalReferences`), in
 +    /// order; their floating windows are closed while docked. Both styles share this list, so a
@@ -3238,7 +3916,7 @@ index d3e5b24..00865d0 100644
      pub show_palettes: bool,
      pub show_toolbar: bool,
      pub show_file_tabs: bool,
-@@ -155,6 +200,9 @@ pub struct UiState {
+@@ -155,6 +206,9 @@ pub struct UiState {
      pub last_lisp_dir: Option<String>,
      /// The folder the Command Aliases dialog last imported a `.pgp` file from.
      pub last_pgp_dir: Option<String>,
@@ -3248,11 +3926,12 @@ index d3e5b24..00865d0 100644
      /// Options ▸ Display ▸ Use system title bar: where the desktop leaves the window frame to the app (GNOME on
      /// Wayland), keep the desktop's frame instead of the framework's title bar ([`title_bar`]). Kept in the desktop
      /// workspace file, which is read before the window opens.
-@@ -214,6 +262,17 @@ impl Default for UiState {
+@@ -214,6 +268,18 @@ impl Default for UiState {
  
              interface_language: i18n::Preference::default(),
              show_toolsets: true,
 +            show_ribbon: true,
++            texture_cache: true,
 +            ribbon_docked_panels: Vec::new(),
 +            ribbon_panel_order: Vec::new(),
 +            ribbon_rect: None,
@@ -3266,7 +3945,7 @@ index d3e5b24..00865d0 100644
              show_palettes: true,
              show_toolbar: true,
              show_file_tabs: true,
-@@ -239,6 +298,7 @@ impl Default for UiState {
+@@ -239,6 +305,7 @@ impl Default for UiState {
              hatch_patterns: Default::default(),
              last_lisp_dir: None,
              last_pgp_dir: None,
@@ -3274,7 +3953,7 @@ index d3e5b24..00865d0 100644
              system_title_bar: false,
          }
      }
-@@ -271,6 +331,18 @@ pub struct Services {
+@@ -271,6 +338,18 @@ pub struct Services {
      /// macOS every quit ends the process inside AppKit's terminate, after `on_exit`, so code
      /// after `eframe::run_native` never runs there (the Nightly session record is finished here).
      pub at_exit: Option<AtExitFn>,
@@ -3293,7 +3972,7 @@ index d3e5b24..00865d0 100644
  }
  
  /// Runs once when the app leaves ([`Services::at_exit`]).
-@@ -372,6 +444,11 @@ pub struct CadApp {
+@@ -372,6 +451,11 @@ pub struct CadApp {
      restore_modifiers: Option<egui::Modifiers>,
      /// The panel arrangement the dock shows and the panels' specs ([`docking::LiveDock`]).
      pub(crate) dock: docking::LiveDock,
@@ -3305,7 +3984,7 @@ index d3e5b24..00865d0 100644
      /// Who CADCraft is to the framework's dock and dialogs ([`framework`]).
      framework_host: std::sync::Arc<craft_host::Host>,
      /// The framework dialogs CADCraft keeps open (the update dialogs), run after its own UI.
-@@ -488,6 +565,8 @@ impl CadApp {
+@@ -488,6 +572,8 @@ impl CadApp {
              fired_edits: Vec::new(),
              restore_modifiers: None,
              dock: docking::LiveDock::default(),
@@ -3314,7 +3993,7 @@ index d3e5b24..00865d0 100644
              framework_host: framework::host(),
              framework_dialogs: craft_ui::dialog::DialogHost::default(),
              synthetic_injected: false,
-@@ -809,6 +888,47 @@ impl CadApp {
+@@ -809,6 +895,47 @@ impl CadApp {
          self.session.bars_shown = cadcraft_engine::cmd::interface::InterfaceBars { menubar: self.ui.in_window_menu, toolbar: self.ui.show_toolbar };
      }
  
@@ -3362,7 +4041,7 @@ index d3e5b24..00865d0 100644
      /// The theme the interface shows now (the choice resolved against the OS appearance).
      pub fn shown_theme(&self) -> egui::Theme {
          self.shown_theme.unwrap_or_else(|| self.ui.theme.resolve(None))
-@@ -1045,6 +1165,104 @@ impl CadApp {
+@@ -1045,6 +1172,104 @@ impl CadApp {
          }
      }
  
@@ -3467,7 +4146,7 @@ index d3e5b24..00865d0 100644
      /// The largest file [`Self::open_bytes`] opens. A drawing opened from its contents (the
      /// browser, where files have no path) is held in memory several times over while it is decoded,
      /// so it is capped below the DWG reader's own limit instead of running out of memory.
-@@ -1174,6 +1392,8 @@ impl CadApp {
+@@ -1174,6 +1399,8 @@ impl CadApp {
          self.drain_control(ctx);
          self.finish_pick(ctx);
          self.finish_opening();
@@ -3476,7 +4155,7 @@ index d3e5b24..00865d0 100644
          // Finishing an open switches to the new drawing.
          capture::note_identity(self, ctx);
          capture::drain(self, ctx);
-@@ -1379,7 +1599,9 @@ impl CadApp {
+@@ -1379,7 +1606,9 @@ impl CadApp {
          }
      }
  
@@ -3487,7 +4166,7 @@ index d3e5b24..00865d0 100644
      fn draw(&mut self, ui: &mut egui::Ui) {
          let t0 = now_ms();
          if ui.ctx().current_pass_index() == 0 {
-@@ -1393,16 +1615,28 @@ impl CadApp {
+@@ -1393,16 +1622,28 @@ impl CadApp {
          if self.ui.in_window_menu {
              menus::menu_bar(self, ui);
          }
@@ -3519,7 +4198,7 @@ index d3e5b24..00865d0 100644
          self.canvas.esc_used = false;
          egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
              if has_doc {
-@@ -1513,6 +1747,88 @@ pub fn now_ms() -> f64 {
+@@ -1513,6 +1754,88 @@ pub fn now_ms() -> f64 {
  }
  
  /// A LISP source file, by its name.
@@ -3608,7 +4287,7 @@ index d3e5b24..00865d0 100644
  fn is_lisp_file(name: impl AsRef<Path>) -> bool {
      name.as_ref().extension().is_some_and(|e| e.eq_ignore_ascii_case("lsp"))
  }
-@@ -2005,4 +2321,51 @@ mod tests {
+@@ -2005,4 +2328,51 @@ mod tests {
          assert_eq!(a.ui.last_lisp_dir.as_deref(), Some("lisp-folder"));
          assert_eq!(a.ui.last_pgp_dir.as_deref(), Some("pgp-folder"));
      }
@@ -3736,14 +4415,15 @@ index 3f9fc60..1836be3 100644
      };
      Some(result)
 diff --git a/crates/ui-egui/src/options.rs b/crates/ui-egui/src/options.rs
-index 9005421..f786f21 100644
+index 9005421..ae937f3 100644
 --- a/crates/ui-egui/src/options.rs
 +++ b/crates/ui-egui/src/options.rs
-@@ -21,6 +21,17 @@
+@@ -21,6 +21,18 @@
  //! | `rightClickDefault`, `rightClickEdit` | with the time-sensitive right-click off, a right-click with no command running and nothing (`Default`) or something (`Edit`) selected: `"menu"` (the shortcut menu, default) or `"repeat"` (the last command) |
  //! | `rightClickCommand` | a right-click while a command runs, with the time-sensitive right-click off: `"menu"` (default), `"enter"`, or `"menuWithOptions"` (the menu when the prompt has options, else Enter) |
  //! | `systemCursor` | keep the system cursor visible over the drawing area |
 +//! | `showRibbon` | the Ribbon under the menu bar (default: on); off is the AutoCAD 2008 Classic style |
++//! | `drawingTextureCache` | draw the canvas layers through a screen-sized offscreen texture cache while the view and the drawing are unchanged (default: on); off draws every primitive again each frame, as before |
 +//! | `ribbonDockedPanels` | palette panels docked into the top bar — the Ribbon's panels or the Classic toolbars' docked band (`layers`, `properties`, `blocks`, `externalReferences`), in order (string array) |
 +//! | `openPalettes` | the palette whose open state is kept across restarts and style switches: only `properties` (`["properties"]` while the Properties palette is open in the dock, else `[]`); the other palettes never open by themselves (string array) |
 +//! | `propertiesDockSide` | the dock side the Properties palette opens on: `"left"` or `"right"` (the default); kept across restarts, style switches and closing/reopening the palette |
@@ -3757,11 +4437,12 @@ index 9005421..f786f21 100644
  //! | `systemTitleBar` | where the desktop leaves the window frame to the app (GNOME on Wayland), keep the desktop's frame instead of the framework's title bar with the window buttons |
  //! | `historyLines` | command-line history lines, 0–12 |
  //! | `modelBackground`, `paperBackground` | `"#rrggbb"`, or `null` for the default |
-@@ -247,6 +258,17 @@ struct UiChanges {
+@@ -247,6 +259,18 @@ struct UiChanges {
      right_click_edit: Option<IdleClick>,
      right_click_command: Option<CommandClick>,
      interface_scale: Option<f32>,
 +    show_ribbon: Option<bool>,
++    texture_cache: Option<bool>,
 +    ribbon_docked_panels: Option<Vec<String>>,
 +    ribbon_panel_order: Option<Vec<String>>,
 +    open_palettes: Option<Vec<String>>,
@@ -3775,11 +4456,12 @@ index 9005421..f786f21 100644
      check_updates_at_start: Option<bool>,
  }
  
-@@ -270,6 +292,77 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
+@@ -270,6 +294,78 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
          }
          "saveFormat" => c.save_format = Some(crate::SaveFormat::parse(text()?).ok_or("saveFormat must be dxf or dwg")?),
          "systemCursor" => c.system_cursor = Some(v.as_bool().ok_or("systemCursor must be true or false")?),
 +        "showRibbon" => c.show_ribbon = Some(v.as_bool().ok_or("showRibbon must be true or false")?),
++        "drawingTextureCache" => c.texture_cache = Some(v.as_bool().ok_or("drawingTextureCache must be true or false")?),
 +        "ribbonDockedPanels" => {
 +            let list = v.as_array().ok_or("ribbonDockedPanels must be an array of palette ids")?;
 +            let mut items: Vec<String> = Vec::new();
@@ -3853,11 +4535,12 @@ index 9005421..f786f21 100644
          "systemTitleBar" => c.system_title_bar = Some(v.as_bool().ok_or("systemTitleBar must be true or false")?),
          "historyLines" => {
              let n = v.as_u64().filter(|n| *n <= crate::cmdline::MAX_LINES as u64).ok_or("historyLines must be a whole number from 0 to 12")?;
-@@ -333,6 +426,33 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
+@@ -333,6 +429,34 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
      m.insert("interfaceLanguage".into(), json!(app.ui.interface_language.code()));
      m.insert("saveFormat".into(), json!(app.ui.save_format.as_str()));
      m.insert("systemCursor".into(), json!(app.ui.system_cursor));
 +    m.insert("showRibbon".into(), json!(app.ui.show_ribbon));
++    m.insert("drawingTextureCache".into(), json!(app.ui.texture_cache));
 +    m.insert("ribbonDockedPanels".into(), json!(app.ui.ribbon_docked_panels));
 +    m.insert("ribbonPanelOrder".into(), json!(app.ui.ribbon_panel_order));
 +    m.insert("openPalettes".into(), json!(app.ui.open_palettes));
@@ -3887,7 +4570,7 @@ index 9005421..f786f21 100644
      m.insert("systemTitleBar".into(), json!(app.ui.system_title_bar));
      m.insert("historyLines".into(), json!(app.ui.history_lines));
      m.insert("modelBackground".into(), color_json(o.model_background));
-@@ -393,6 +513,60 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
+@@ -393,6 +517,63 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
      if let Some(b) = ui.system_cursor {
          app.ui.system_cursor = b;
      }
@@ -3896,6 +4579,9 @@ index 9005421..f786f21 100644
 +    }
 +    if let Some(b) = ui.show_ribbon {
 +        app.set_interface_style(!b);
++    }
++    if let Some(b) = ui.texture_cache {
++        app.ui.texture_cache = b;
 +    }
 +    if let Some(items) = ui.ribbon_docked_panels.as_ref() {
 +        app.ui.ribbon_docked_panels = items.clone();
@@ -3948,7 +4634,7 @@ index 9005421..f786f21 100644
      if let Some(b) = ui.system_title_bar {
          app.ui.system_title_bar = b;
      }
-@@ -464,6 +638,7 @@ fn reset_ui(app: &mut CadApp) {
+@@ -464,6 +645,7 @@ fn reset_ui(app: &mut CadApp) {
      let recent_files = std::mem::take(&mut app.ui.recent_files);
      let shortcuts = std::mem::take(&mut app.ui.shortcuts);
      let (last_lisp_dir, last_pgp_dir) = (app.ui.last_lisp_dir.take(), app.ui.last_pgp_dir.take());
@@ -3956,7 +4642,7 @@ index 9005421..f786f21 100644
      app.ui = crate::UiState {
          interface_language: language,
          dialog,
-@@ -472,6 +647,7 @@ fn reset_ui(app: &mut CadApp) {
+@@ -472,6 +654,7 @@ fn reset_ui(app: &mut CadApp) {
          shortcuts,
          last_lisp_dir,
          last_pgp_dir,
@@ -3964,11 +4650,12 @@ index 9005421..f786f21 100644
          ..Default::default()
      };
      // Where the host has no native menu bar the in-window one is the only menu: the reset must
-@@ -492,6 +668,17 @@ impl CadApp {
+@@ -492,6 +675,18 @@ impl CadApp {
              "sysvars": cadcraft_engine::cmd::options::profile(&self.session),
              "aliases": cadcraft_engine::cmd::file::alias_profile(),
              "systemCursor": self.ui.system_cursor,
 +            "showRibbon": self.ui.show_ribbon,
++            "drawingTextureCache": self.ui.texture_cache,
 +            "ribbonDockedPanels": self.ui.ribbon_docked_panels,
 +            "ribbonPanelOrder": self.ui.ribbon_panel_order,
 +            "openPalettes": self.ui.open_palettes,
@@ -3982,11 +4669,12 @@ index 9005421..f786f21 100644
              "modelBackground": color_json(self.options.model_background),
              "paperBackground": color_json(self.options.paper_background),
              "selectionColor": color_json(self.options.selection_color),
-@@ -525,6 +712,17 @@ impl CadApp {
+@@ -525,6 +720,18 @@ impl CadApp {
          let mut c = UiChanges::default();
          for key in [
              "systemCursor",
 +            "showRibbon",
++            "drawingTextureCache",
 +            "ribbonDockedPanels",
 +            "ribbonPanelOrder",
 +            "openPalettes",
@@ -4000,7 +4688,7 @@ index 9005421..f786f21 100644
              "modelBackground",
              "paperBackground",
              "selectionColor",
-@@ -564,9 +762,64 @@ impl CadApp {
+@@ -564,9 +771,67 @@ impl CadApp {
          if let Some(n) = c.interface_scale {
              self.options.interface_scale = n;
          }
@@ -4009,6 +4697,9 @@ index 9005421..f786f21 100644
 +        }
 +        if let Some(b) = c.show_ribbon {
 +            self.set_interface_style(!b);
++        }
++        if let Some(b) = c.texture_cache {
++            self.ui.texture_cache = b;
 +        }
 +        if let Some(items) = c.ribbon_docked_panels {
 +            self.ui.ribbon_docked_panels = items;
@@ -4066,10 +4757,10 @@ index 9005421..f786f21 100644
  }
  
 diff --git a/crates/ui-egui/src/options/dialog.rs b/crates/ui-egui/src/options/dialog.rs
-index 218a2e6..68e8262 100644
+index 218a2e6..07d2819 100644
 --- a/crates/ui-egui/src/options/dialog.rs
 +++ b/crates/ui-egui/src/options/dialog.rs
-@@ -262,6 +262,26 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
+@@ -262,6 +262,38 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
          changes.insert("systemCursor".into(), json!(system_cursor));
      }
      hint(ui, crate::tl!("Screen magnifiers, screen readers and recorders follow the system cursor."));
@@ -4093,10 +4784,22 @@ index 218a2e6..68e8262 100644
 +        ui,
 +        crate::tl!("Classic Style: AutoCAD 2008 style menu bar, thin small-icon toolbars at the top, and the command line, without the Ribbon."),
 +    );
++    // Safety switch for the GPU canvas's offscreen layer cache: on by default; turning it off
++    // draws every primitive again each frame (the way it worked before the cache), which the
++    // user can do at once if a device shows a wrong drawing.
++    ui.add_space(6.0);
++    let mut texture_cache = app.ui.texture_cache;
++    if ui.checkbox(&mut texture_cache, crate::tl!("Drawing texture cache")).changed() {
++        changes.insert("drawingTextureCache".into(), json!(texture_cache));
++    }
++    hint(
++        ui,
++        crate::tl!("Keeps the drawing in a screen-sized texture and reuses it while the view and the drawing are unchanged, so moving the cursor stays fast. Turn off to draw every line again each frame."),
++    );
      // Only where the framework's title bar carries the window buttons (GNOME on Wayland); elsewhere
      // the desktop draws the frame. `CADCRAFT_TITLEBAR` overrides the setting, so it isn't offered then.
      if app.system_title_bar_applies() {
-@@ -279,8 +299,8 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
+@@ -279,8 +311,8 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
      }
  }
  
@@ -4107,7 +4810,7 @@ index 218a2e6..68e8262 100644
      grid(ui, "options_files", |ui| {
          save_format_row(ui, app, changes);
          ui.end_row();
-@@ -310,6 +330,107 @@ fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
+@@ -310,6 +342,107 @@ fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
      }
      hint(ui, crate::tl!("A drawing opened from a file keeps that file's format."));
      hint(ui, crate::tl!("Drawings with no file yet are saved in the default version. 0 minutes turns automatic save off."));
@@ -5667,6 +6370,19 @@ index e3a149e..58f3829 100644
  /// The selected xref: its actions, type and path.
  fn details(ui: &mut egui::Ui, r: &Row, path_id: egui::Id, act: &mut Option<Act>) {
      let name = r.name.clone();
+diff --git a/crates/ui-egui/tests/it/gpu_viewport_stencil.rs b/crates/ui-egui/tests/it/gpu_viewport_stencil.rs
+index d4c16b0..77e888b 100644
+--- a/crates/ui-egui/tests/it/gpu_viewport_stencil.rs
++++ b/crates/ui-egui/tests/it/gpu_viewport_stencil.rs
+@@ -37,7 +37,7 @@ fn fan(outline: &[Vec2]) -> DisplayList {
+ fn callback(list: &DisplayList, layer: usize, key: u64, stencil: Stencil) -> CanvasCallback {
+     let slot: MeshSlot = Arc::default();
+     *slot.lock().unwrap() = Some(gpu::build_mesh(list, Vec2::ZERO, cadcraft_color::Rgb(255, 255, 255), false));
+-    CanvasCallback { key, slot, offset: [-32.0, -32.0], scale: 1.0, center: [32.0, 32.0], layer, xform: gpu::IDENTITY_XFORM, dash: 0.0, stencil }
++    CanvasCallback { key, slot, offset: [-32.0, -32.0], scale: 1.0, center: [32.0, 32.0], layer, xform: gpu::IDENTITY_XFORM, dash: 0.0, stencil, cache: false }
+ }
+ 
+ /// Render the callbacks in order into a white target with a cleared stencil buffer; returns
 diff --git a/crates/ui-egui/tests/it/main.rs b/crates/ui-egui/tests/it/main.rs
 index 5a50e1d..d1de1e8 100644
 --- a/crates/ui-egui/tests/it/main.rs
