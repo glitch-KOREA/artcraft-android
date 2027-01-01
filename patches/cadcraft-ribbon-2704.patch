@@ -140,10 +140,10 @@ index 15d2dfd..eb342e1 100644
  fn viewports_freezing_hidden(app: &mut CadApp) -> (String, String) {
 diff --git a/crates/ui-egui/src/classic.rs b/crates/ui-egui/src/classic.rs
 new file mode 100644
-index 0000000..b5c42c5
+index 0000000..493031a
 --- /dev/null
 +++ b/crates/ui-egui/src/classic.rs
-@@ -0,0 +1,841 @@
+@@ -0,0 +1,856 @@
 +//! The AutoCAD 2008 Classic style: two rows of 26 dp toolbar icons (32 dp rows, 68 dp in all)
 +//! under the menu bar instead of the Ribbon and the left Tool Sets column, as AutoCAD 2008's
 +//! AutoCAD Classic workspace has. The first row is the Standard + Layers group, the Properties
@@ -163,11 +163,12 @@ index 0000000..b5c42c5
 +//!
 +//! Floating palette windows (Layers, Properties, Blocks, External References — the same
 +//! [`crate::ribbon::DOCKABLE`] list the Ribbon takes) also dock into the Classic toolbars: drag
-+//! one onto the toolbar rows and it closes; the palette is drawn as a compact panel in a band
-+//! under the two rows ([`UiState::ribbon_docked_panels`], the same `ribbonDockedPanels` the
-+//! Ribbon uses, so a palette docked in one style is docked in the other). Its × or dragging it
-+//! out of the toolbar floats it as a window again, and dragging it along the band moves it among
-+//! the docked palettes (`ribbonPanelOrder`).
++//! one onto the toolbar rows and it closes; the palette is drawn as a slim, content-fit panel (the
++//! palette's name inline at the left, a small × at the right) in a band under the two rows
++//! ([`UiState::ribbon_docked_panels`], the same `ribbonDockedPanels` the Ribbon uses, so a palette
++//! docked in one style is docked in the other). Its × or dragging it out of the toolbar floats it
++//! as a window again, and dragging it along the band moves it among the docked palettes
++//! (`ribbonPanelOrder`).
 +
 +use std::time::Duration;
 +
@@ -517,11 +518,11 @@ index 0000000..b5c42c5
 +    let mut group_rects: Vec<(String, usize, Rect)> = Vec::new();
 +    let mut row1_band = Rect::NOTHING;
 +    let mut row2_band = Rect::NOTHING;
-+    // The palettes docked in the Classic toolbars: their compact panels in a band under the two
-+    // rows, in the Ribbon's panel order.
++    // The palettes docked in the Classic toolbars: their slim, content-fit panels in a band under
++    // the two rows, in the Ribbon's panel order.
 +    let docked: Vec<Panel> = app.ui.ribbon_docked_panels.iter().filter_map(|id| ribbon::dockable_panel(id)).collect();
 +    let docked_order = docked_order(&app.ui.ribbon_panel_order, &docked);
-+    let dock_h = if docked_order.is_empty() { 0.0 } else { ribbon::DOCKED_H + DOCK_PAD * 2.0 };
++    let dock_h = if docked_order.is_empty() { 0.0 } else { ribbon::classic_docked_height(&docked_order) + DOCK_PAD * 2.0 };
 +    let mut dock_rects: Vec<(String, Rect)> = Vec::new();
 +    let mut undock: Option<Panel> = None;
 +    // While a group is carried the rows do not drag-scroll: the pointer moves the group instead.
@@ -602,16 +603,18 @@ index 0000000..b5c42c5
 +                        .scroll_source(scroll_source)
 +                        .auto_shrink([false, false])
 +                        .show(ui, |ui| {
++                            ui.add_space(DOCK_PAD);
 +                            ui.horizontal(|ui| {
 +                                ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
 +                                for (i, id) in docked_order.iter().enumerate() {
 +                                    let Some(panel) = ribbon::dockable_panel(id) else { continue };
 +                                    if i > 0 {
-+                                        let (line, _) = ui.allocate_exact_size(vec2(1.0, ribbon::DOCKED_H), Sense::hover());
++                                        let sep_h = (ribbon::classic_panel_height(panel) - 12.0).max(16.0);
++                                        let (line, _) = ui.allocate_exact_size(vec2(1.0, sep_h), Sense::hover());
 +                                        ui.painter().vline(line.center().x, line.y_range(), Stroke::new(1.0, t.border));
 +                                    }
 +                                    ui.add_space(6.0);
-+                                    let (rect, floated) = ribbon::docked_palette_panel(app, ui, panel);
++                                    let (rect, floated) = ribbon::classic_docked_palette_panel(app, ui, panel);
 +                                    if let Some(panel) = floated {
 +                                        undock = Some(panel);
 +                                    }
@@ -984,6 +987,18 @@ index 0000000..b5c42c5
 +        let all: Vec<String> = ribbon::DOCKABLE.iter().map(|panel| panel.id().to_string()).collect();
 +        assert_eq!(docked_order(&all, ribbon::DOCKABLE), ["layers", "properties", "blocks", "externalReferences"]);
 +    }
++
++    #[test]
++    fn the_docked_band_is_slim_and_fits_the_tallest_docked_palette() {
++        // DOCK_PAD above and below the tallest docked panel: one row of layer controls makes
++        // 36 + 6 = 42 dp, a third of the old 75 dp ribbon panel plus padding.
++        let layers: Vec<String> = ["layers"].map(String::from).to_vec();
++        let band = ribbon::classic_docked_height(&layers) + DOCK_PAD * 2.0;
++        assert_eq!(band, 42.0);
++        assert!(band < ribbon::DOCKED_H + DOCK_PAD * 2.0);
++        let both: Vec<String> = ["layers", "properties"].map(String::from).to_vec();
++        assert_eq!(ribbon::classic_docked_height(&both), ribbon::classic_panel_height(Panel::Properties));
++    }
 +}
 diff --git a/crates/ui-egui/src/context_menu.rs b/crates/ui-egui/src/context_menu.rs
 index d0a09d3..14e7727 100644
@@ -1040,7 +1055,7 @@ index d0a09d3..14e7727 100644
      let mut clicked = None;
      let popup = egui::Popup::new(popup_id, ctx, egui::PopupAnchor::PointerFixed, ui.layer_id())
 diff --git a/crates/ui-egui/src/docking.rs b/crates/ui-egui/src/docking.rs
-index 77676c7..25fc3ff 100644
+index 77676c7..903ebaa 100644
 --- a/crates/ui-egui/src/docking.rs
 +++ b/crates/ui-egui/src/docking.rs
 @@ -47,7 +47,7 @@ impl Panel {
@@ -1052,7 +1067,205 @@ index 77676c7..25fc3ff 100644
          match self {
              Self::Canvas => "Drawing",
              Self::ToolSets => "Tool Sets",
-@@ -423,22 +423,77 @@ impl DockOperation {
+@@ -75,6 +75,48 @@ impl Panel {
+     pub const ON_DEMAND: &[Self] = &[Self::QuickCalc, Self::Blocks];
+ }
+ 
++/// The dock column the Properties palette opened on, saved in `profile.json` as
++/// `propertiesDockSide`: the left dock (`DockEdge::Start`) or the right dock (`DockEdge::End`,
++/// the default). Dragging Properties to the other side records it, and a restart, a style switch
++/// or reopening the palette puts it back on that side.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "lowercase")]
++pub enum PaletteSide {
++    Left,
++    #[default]
++    Right,
++}
++
++impl PaletteSide {
++    pub const ALL: [Self; 2] = [Self::Left, Self::Right];
++
++    pub fn as_str(self) -> &'static str {
++        match self {
++            Self::Left => "left",
++            Self::Right => "right",
++        }
++    }
++
++    pub fn parse(text: &str) -> Option<Self> {
++        Self::ALL.into_iter().find(|side| side.as_str().eq_ignore_ascii_case(text.trim()))
++    }
++
++    fn edge(self) -> DockEdge {
++        match self {
++            Self::Left => DockEdge::Start,
++            Self::Right => DockEdge::End,
++        }
++    }
++
++    fn of_edge(edge: DockEdge) -> Option<Self> {
++        match edge {
++            DockEdge::Start => Some(Self::Left),
++            DockEdge::End => Some(Self::Right),
++            _ => None,
++        }
++    }
++}
++
+ /// The drawing view never moves, floats, closes or takes tabs; palettes dock beside it.
+ pub fn permissions(panel: &Panel) -> Permissions {
+     if *panel == Panel::Canvas { Permissions::PROTECTED.accepts_splits(true) } else { Permissions::default() }
+@@ -121,9 +163,45 @@ pub fn default_workspace() -> Workspace {
+     ))
+ }
+ 
+-/// The dock a panel belongs in: Tool Sets on the left, the palettes on the right.
+-fn home_side(panel: Panel) -> (DockEdge, f32) {
+-    if panel == Panel::ToolSets { (DockEdge::Start, TOOL_SETS_WIDTH) } else { (DockEdge::End, PALETTES_WIDTH) }
++/// The dock a panel belongs in: Tool Sets on the left, the palettes on the right — the Properties
++/// palette on the side it was last docked on (`properties_side`, `propertiesDockSide` in
++/// profile.json).
++fn home_side(panel: Panel, properties_side: PaletteSide) -> (DockEdge, f32) {
++    if panel == Panel::ToolSets {
++        (DockEdge::Start, TOOL_SETS_WIDTH)
++    } else if panel == Panel::Properties {
++        (properties_side.edge(), PALETTES_WIDTH)
++    } else {
++        (DockEdge::End, PALETTES_WIDTH)
++    }
++}
++
++/// The dock side `panel` sits in, or `None` when it is hidden, floating or in the split tree.
++fn dock_side_of(layout: &Layout<Panel>, panel: Panel) -> Option<PaletteSide> {
++    [DockEdge::Start, DockEdge::End]
++        .into_iter()
++        .find(|edge| dock_groups(layout, *edge).iter().flatten().flatten().any(|p| *p == panel))
++        .and_then(PaletteSide::of_edge)
++}
++
++/// Move the docked palette `panel` to the dock on `side`: a new column at the window edge of that
++/// dock, or a new dock when the edge has none. A hidden, floating or already-placed panel is left
++/// alone.
++fn move_panel_to_side(workspace: &mut Workspace, panel: Panel, side: PaletteSide) -> Result<(), String> {
++    match dock_side_of(workspace.layout(), panel) {
++        Some(current) if current != side => {}
++        _ => return Ok(()),
++    }
++    let edge = side.edge();
++    let anchor = dock_groups(workspace.layout(), edge).iter().flatten().flatten().copied().next();
++    let target = match anchor {
++        Some(anchor) => Target::at(anchor, DockPlacement::column(false)),
++        None => Target::new_dock(edge),
++    };
++    let mut next = workspace.clone();
++    apply_action(&mut next, Action::move_panel(panel, target))?;
++    *workspace = next;
++    Ok(())
+ }
+ 
+ /// The panels of every dock group on `side`: columns from the window edge inwards, groups from
+@@ -154,7 +232,7 @@ fn docked(layout: &Layout<Panel>, panel: Panel) -> bool {
+ /// The docked neighbour a panel with no recorded place opens beside, as a new group above
+ /// (`false`) or below (`true`) it: Layers above Properties, External References and QuickCalc
+ /// below them, Tool Sets at the top of the left dock.
+-fn home_anchor(layout: &Layout<Panel>, panel: Panel) -> Option<(Panel, bool)> {
++fn home_anchor(layout: &Layout<Panel>, panel: Panel, properties_side: PaletteSide) -> Option<(Panel, bool)> {
+     let neighbours: &[(Panel, bool)] = match panel {
+         Panel::Canvas | Panel::ToolSets => &[],
+         Panel::Layers => &[(Panel::Properties, false), (Panel::ExternalRefs, false)],
+@@ -163,10 +241,12 @@ fn home_anchor(layout: &Layout<Panel>, panel: Panel) -> Option<(Panel, bool)> {
+         Panel::QuickCalc => &[(Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
+         Panel::Blocks => &[(Panel::QuickCalc, true), (Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
+     };
+-    if let Some(found) = neighbours.iter().copied().find(|(neighbour, _)| docked(layout, *neighbour)) {
++    // Properties opens on the side it was docked on: a neighbour in the other dock is no anchor.
++    let same_side = |neighbour: Panel| panel != Panel::Properties || dock_side_of(layout, neighbour) == Some(properties_side);
++    if let Some(found) = neighbours.iter().copied().find(|(neighbour, _)| docked(layout, *neighbour) && same_side(*neighbour)) {
+         return Some(found);
+     }
+-    let (side, _) = home_side(panel);
++    let (side, _) = home_side(panel, properties_side);
+     let columns = dock_groups(layout, side);
+     let column = columns.first()?;
+     if panel == Panel::ToolSets {
+@@ -178,11 +258,11 @@ fn home_anchor(layout: &Layout<Panel>, panel: Panel) -> Option<(Panel, bool)> {
+ 
+ /// The actions that open a panel with no recorded place in its dock: a new group beside its
+ /// docked neighbour, else a new dock on its side at its default width.
+-fn home(layout: &Layout<Panel>, panel: Panel) -> Vec<Action<Panel>> {
+-    if let Some((anchor, below)) = home_anchor(layout, panel) {
++fn home(layout: &Layout<Panel>, panel: Panel, properties_side: PaletteSide) -> Vec<Action<Panel>> {
++    if let Some((anchor, below)) = home_anchor(layout, panel, properties_side) {
+         return vec![Action::open_at(panel, anchor, DockPlacement::group(below, None))];
+     }
+-    let (side, width) = home_side(panel);
++    let (side, width) = home_side(panel, properties_side);
+     vec![Action::open(panel, None), Action::move_panel(panel, Target::new_dock(side)), Action::resize_column(panel, width)]
+ }
+ 
+@@ -229,14 +309,26 @@ pub fn validate(workspace: &Workspace) -> Result<(), String> {
+ /// with no recorded place opens in its dock ([`home`]); one whose recorded place is gone joins
+ /// its docked neighbour's group.
+ pub fn reveal_panel(workspace: &mut Workspace, panel: Panel) -> Result<(), String> {
++    reveal_panel_on(workspace, panel, PaletteSide::default())
++}
++
++/// [`reveal_panel`] with the dock side the Properties palette opens on when it has no docked place
++/// to restore.
++fn reveal_panel_on(workspace: &mut Workspace, panel: Panel, properties_side: PaletteSide) -> Result<(), String> {
+     let mut next = workspace.clone();
+     if next.layout().contains(&panel) || next.hidden().iter().any(|(id, _)| *id == panel) {
+-        let fallback = home_anchor(next.layout(), panel).map(|(anchor, _)| anchor);
++        let fallback = home_anchor(next.layout(), panel, properties_side).map(|(anchor, _)| anchor);
+         next.set_visible(panel, true, fallback, false, permissions).map_err(|error| error.to_string())?;
+     } else {
+-        let actions: Vec<_> = home(next.layout(), panel).into_iter().chain([Action::activate(panel)]).collect();
++        let actions: Vec<_> = home(next.layout(), panel, properties_side).into_iter().chain([Action::activate(panel)]).collect();
+         next.apply_all(actions, false, permissions).map_err(|error| error.to_string())?;
+     }
++    // Properties opens in the dock it was last in: a hidden record from the other side restores it
++    // there first, so a docked Properties then moves to its remembered side (a floating window
++    // stays floating).
++    if panel == Panel::Properties {
++        move_panel_to_side(&mut next, panel, properties_side)?;
++    }
+     validate(&next)?;
+     *workspace = next;
+     Ok(())
+@@ -246,7 +338,7 @@ pub fn reveal_panel(workspace: &mut Workspace, panel: Panel) -> Result<(), Strin
+ /// anchor is shown restores it there without changing which tab is selected or which accordion
+ /// entries are open. Otherwise it goes through [`reveal_panel`], which regroups it with hidden
+ /// panels it was beside, and selects it.
+-fn set_visible(workspace: &mut Workspace, panel: Panel, visible: bool) -> Result<(), String> {
++fn set_visible(workspace: &mut Workspace, panel: Panel, visible: bool, properties_side: PaletteSide) -> Result<(), String> {
+     if workspace.layout().contains(&panel) == visible {
+         return Ok(());
+     }
+@@ -264,11 +356,11 @@ fn set_visible(workspace: &mut Workspace, panel: Panel, visible: bool) -> Result
+         *workspace = next;
+         return Ok(());
+     }
+-    reveal_panel(workspace, panel)
++    reveal_panel_on(workspace, panel, properties_side)
+ }
+ 
+ /// `ui.dock` params: `{action}`, a layout action, or `{operation, …}` ([`DockOperation`]).
+-fn apply_command(workspace: &mut Workspace, params: &Value) -> Result<(), String> {
++fn apply_command(workspace: &mut Workspace, params: &Value, properties_side: PaletteSide) -> Result<(), String> {
+     validate(workspace)?;
+     let action = if let Some(action) = params.get("action") {
+         serde_json::from_value(action.clone()).map_err(|error| error.to_string())?
+@@ -278,7 +370,7 @@ fn apply_command(workspace: &mut Workspace, params: &Value) -> Result<(), String
+             && !workspace.layout().contains(panel)
+         {
+             let mut next = workspace.clone();
+-            reveal_panel(&mut next, *panel)?;
++            reveal_panel_on(&mut next, *panel, properties_side)?;
+             validate(&next)?;
+             *workspace = next;
+             return Ok(());
+@@ -423,22 +515,99 @@ impl DockOperation {
      }
  }
  
@@ -1060,26 +1273,31 @@ index 77676c7..25fc3ff 100644
 +/// `ribbon_docked_panels` saved in profile.json rather than in the docking workspace: a palette
 +/// docked there has its floating window closed.
  fn sync(workspace: &mut Workspace, app: &crate::CadApp) -> Result<(), String> {
-     set_visible(workspace, Panel::ToolSets, app.ui.show_toolsets)?;
+-    set_visible(workspace, Panel::ToolSets, app.ui.show_toolsets)?;
++    let side = app.ui.properties_dock_side;
++    set_visible(workspace, Panel::ToolSets, app.ui.show_toolsets, side)?;
      if !app.ui.show_palettes {
-         set_visible(workspace, Panel::Layers, false)?;
-         set_visible(workspace, Panel::Properties, false)?;
+-        set_visible(workspace, Panel::Layers, false)?;
+-        set_visible(workspace, Panel::Properties, false)?;
 -    } else if !workspace.layout().contains(&Panel::Layers) && !workspace.layout().contains(&Panel::Properties) {
 -        // Reopen the palette that closed last before the one recorded beside it.
+-        set_visible(workspace, Panel::Properties, true)?;
+-        set_visible(workspace, Panel::Layers, true)?;
++        set_visible(workspace, Panel::Layers, false, side)?;
++        set_visible(workspace, Panel::Properties, false, side)?;
 +    } else if !workspace.layout().contains(&Panel::Properties)
 +        && app.ui.open_palettes.iter().any(|id| id == Panel::Properties.id())
 +        && !app.ui.ribbon_docked_panels.iter().any(|id| id == Panel::Properties.id())
 +    {
 +        // `openPalettes` remembers only the Properties palette: bring back Properties when it is
 +        // the palette recorded open, never Layers beside it.
-         set_visible(workspace, Panel::Properties, true)?;
--        set_visible(workspace, Panel::Layers, true)?;
++        set_visible(workspace, Panel::Properties, true, side)?;
 +    }
 +    // A palette docked in the top bar (the Ribbon or the Classic toolbars) stays closed in the
 +    // dock while the top bar shows its panel.
 +    for id in &app.ui.ribbon_docked_panels {
 +        if let Some(panel) = crate::ribbon::dockable_panel(id) {
-+            set_visible(workspace, panel, false)?;
++            set_visible(workspace, panel, false, side)?;
 +        }
      }
      Ok(())
@@ -1109,6 +1327,11 @@ index 77676c7..25fc3ff 100644
 +    } else {
 +        Vec::new()
 +    };
++    // Remember which side the Properties palette sits on (left or right) while it is docked: a
++    // drag to the other dock, a reopen and a restart all keep that side (`propertiesDockSide`).
++    if let Some(side) = dock_side_of(workspace.layout(), Panel::Properties) {
++        app.ui.properties_dock_side = side;
++    }
 +}
 +
 +/// Show in the dock exactly the palettes the user's saved state asks for: only the Properties
@@ -1119,13 +1342,29 @@ index 77676c7..25fc3ff 100644
 +/// still lists one of them is handled the same way, keeping only Properties.
 +pub(crate) fn restore_open_palettes(app: &mut crate::CadApp) -> Result<(), String> {
 +    let mut workspace = app.ui.docking.clone();
-+    set_visible(&mut workspace, Panel::ToolSets, app.ui.show_toolsets)?;
++    let side = app.ui.properties_dock_side;
++    set_visible(&mut workspace, Panel::ToolSets, app.ui.show_toolsets, side)?;
 +    let props_open = app.ui.open_palettes.iter().any(|id| id == Panel::Properties.id());
 +    for panel in crate::ribbon::DOCKABLE {
 +        let docked_in_top = app.ui.ribbon_docked_panels.iter().any(|id| id == panel.id());
 +        let shown = *panel == Panel::Properties && props_open && !docked_in_top;
-+        set_visible(&mut workspace, *panel, shown)?;
++        set_visible(&mut workspace, *panel, shown, side)?;
 +    }
++    // Properties opens in the dock it was last in (left or right): a docked Properties on the
++    // other side moves over there.
++    move_panel_to_side(&mut workspace, Panel::Properties, side)?;
++    validate(&workspace)?;
++    publish_visibility(app, &workspace);
++    app.ui.docking = workspace;
++    Ok(())
++}
++
++/// Put the docked Properties palette on its remembered side (`propertiesDockSide` in profile.json),
++/// as `options {"propertiesDockSide": "left"}` asks: a hidden or floating Properties is left alone
++/// and opens on that side the next time it is opened.
++pub(crate) fn apply_properties_side(app: &mut crate::CadApp) -> Result<(), String> {
++    let mut workspace = app.ui.docking.clone();
++    move_panel_to_side(&mut workspace, Panel::Properties, app.ui.properties_dock_side)?;
 +    validate(&workspace)?;
 +    publish_visibility(app, &workspace);
 +    app.ui.docking = workspace;
@@ -1133,7 +1372,7 @@ index 77676c7..25fc3ff 100644
  }
  
  pub fn command(app: &mut crate::CadApp, reset: bool, params: &Value) -> Result<Value, String> {
-@@ -446,6 +501,13 @@ pub fn command(app: &mut crate::CadApp, reset: bool, params: &Value) -> Result<V
+@@ -446,8 +615,15 @@ pub fn command(app: &mut crate::CadApp, reset: bool, params: &Value) -> Result<V
      if reset {
          workspace.replace(default_workspace());
      } else {
@@ -1145,9 +1384,12 @@ index 77676c7..25fc3ff 100644
 +            app.ui.ribbon_docked_panels.retain(|kept| kept != id);
 +        }
          sync(&mut workspace, app)?;
-         apply_command(&mut workspace, params)?;
+-        apply_command(&mut workspace, params)?;
++        apply_command(&mut workspace, params, app.ui.properties_dock_side)?;
          // An opened panel's floating window comes to the front, in its own OS window too.
-@@ -476,6 +538,9 @@ pub struct LiveDock {
+         if matches!(params.get("operation").and_then(Value::as_str), Some("open" | "activate")) {
+             app.dock.raise = params.get("panel").and_then(|panel| serde_json::from_value(panel.clone()).ok());
+@@ -476,6 +652,9 @@ pub struct LiveDock {
      specs: Tracked<DockSpecs>,
      /// A panel opened from a menu or command, whose floating window comes to the front on the next frame.
      raise: Option<Panel>,
@@ -1157,7 +1399,7 @@ index 77676c7..25fc3ff 100644
  }
  
  impl LiveDock {
-@@ -584,6 +649,17 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
+@@ -584,6 +763,17 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
      // The specs leave the app while its panels borrow it, and come back with their revision.
      let specs = std::mem::take(&mut app.dock.specs);
      let raise = app.dock.raise.take();
@@ -1175,7 +1417,7 @@ index 77676c7..25fc3ff 100644
      // AutoCAD's palettes dock only in the left and right dock columns: a window edge without a dock makes one, and
      // neither the drawing nor the top and bottom edges take a drop. Floating title bars only move windows. Each
      // closable tab has its close button.
-@@ -644,6 +720,138 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
+@@ -644,6 +834,138 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
              app.set_status(format!("Panel move was not applied: {error}"));
          }
      }
@@ -1258,7 +1500,7 @@ index 77676c7..25fc3ff 100644
 +        return;
 +    }
 +    let mut workspace = app.ui.docking.clone();
-+    if let Err(error) = set_visible(&mut workspace, panel, false) {
++    if let Err(error) = set_visible(&mut workspace, panel, false, app.ui.properties_dock_side) {
 +        app.set_status(format!("The palette could not be docked in the toolbar: {error}"));
 +        return;
 +    }
@@ -1314,7 +1556,7 @@ index 77676c7..25fc3ff 100644
  }
  
  /// The events a floating panel's own window hands to the main window: keys, text and the clipboard.
-@@ -763,4 +971,97 @@ mod tests {
+@@ -763,4 +1085,185 @@ mod tests {
          assert_ne!(app.ui.docking.generation(), start);
          assert_eq!(app.ui.docking, default_workspace());
      }
@@ -1410,6 +1652,94 @@ index 77676c7..25fc3ff 100644
 +        for panel in crate::ribbon::DOCKABLE {
 +            assert!(!other.ui.docking.layout().contains(panel), "{} did not open by itself", panel.id());
 +        }
++    }
++
++    /// The Properties palette keeps both its open state and the side it was docked on: closing it
++    /// keeps it closed across a restart and a style switch, opening it opens on the side it was
++    /// last docked on (left or right), and dragging it to the other dock records that side.
++    #[test]
++    fn properties_keeps_its_open_state_and_dock_side_across_restarts_and_style_switches() {
++        let mut app = crate::CadApp::new(cadcraft_engine::Session::default(), crate::Services::default());
++        // A phone launch: the launcher hides the side palettes, so nothing is open.
++        app.start("ui.hidepalettes");
++        sync_ribbon_docked(&mut app).unwrap();
++        assert!(app.ui.open_palettes.is_empty());
++        assert_eq!(app.ui.properties_dock_side, PaletteSide::Right, "the default dock side is the right dock");
++        // Opening Properties puts it in the right dock.
++        command(&mut app, false, &json!({"operation": "open", "panel": "properties"})).unwrap();
++        assert_eq!(dock_side_of(app.ui.docking.layout(), Panel::Properties), Some(PaletteSide::Right));
++        assert_eq!(app.ui.open_palettes, vec!["properties".to_string()]);
++        // Dragging it to the left dock (what the dock reports) records that side.
++        apply_reported(&mut app, Action::move_panel(Panel::Properties, Target::new_dock(DockEdge::Start))).unwrap();
++        assert_eq!(dock_side_of(app.ui.docking.layout(), Panel::Properties), Some(PaletteSide::Left));
++        assert_eq!(app.ui.properties_dock_side, PaletteSide::Left);
++        // profile.json carries both: open on the left side after a restart.
++        let saved: Value = serde_json::from_str(&app.profile_json()).unwrap();
++        assert_eq!(saved["propertiesDockSide"], "left");
++        assert_eq!(saved["openPalettes"], json!(["properties"]));
++        let mut restarted = crate::CadApp::new(cadcraft_engine::Session::default(), crate::Services::default());
++        restarted.load_profile(&app.profile_json());
++        assert_eq!(restarted.ui.properties_dock_side, PaletteSide::Left);
++        assert_eq!(
++            dock_side_of(restarted.ui.docking.layout(), Panel::Properties),
++            Some(PaletteSide::Left),
++            "Properties opens on the left side again"
++        );
++        assert_eq!(restarted.ui.open_palettes, vec!["properties".to_string()]);
++        // A style switch keeps Properties open on the left side.
++        restarted.run("ui.style.classic", Value::Null).unwrap();
++        assert!(!restarted.ui.show_ribbon);
++        assert_eq!(dock_side_of(restarted.ui.docking.layout(), Panel::Properties), Some(PaletteSide::Left));
++        assert!(restarted.ui.open_palettes.iter().any(|id| id == "properties"));
++        restarted.run("ui.style.ribbon", Value::Null).unwrap();
++        assert_eq!(dock_side_of(restarted.ui.docking.layout(), Panel::Properties), Some(PaletteSide::Left));
++        // Closing Properties keeps it closed across a restart, and the side is still remembered.
++        command(&mut restarted, false, &json!({"operation": "close", "panel": "properties"})).unwrap();
++        assert!(restarted.ui.open_palettes.is_empty());
++        assert!(!restarted.ui.docking.layout().contains(&Panel::Properties));
++        let mut closed = crate::CadApp::new(cadcraft_engine::Session::default(), crate::Services::default());
++        closed.load_profile(&restarted.profile_json());
++        assert!(closed.ui.open_palettes.is_empty(), "a closed Properties stays closed after a restart");
++        assert!(!closed.ui.docking.layout().contains(&Panel::Properties));
++        assert_eq!(closed.ui.properties_dock_side, PaletteSide::Left);
++        // Opening it again puts it back on the left side.
++        command(&mut closed, false, &json!({"operation": "open", "panel": "properties"})).unwrap();
++        assert_eq!(
++            dock_side_of(closed.ui.docking.layout(), Panel::Properties),
++            Some(PaletteSide::Left),
++            "reopening Properties uses its remembered side"
++        );
++        assert_eq!(closed.ui.open_palettes, vec!["properties".to_string()]);
++        // A classic-style profile saved with Properties closed stays closed and keeps its side.
++        let mut classic_closed = crate::CadApp::new(cadcraft_engine::Session::default(), crate::Services::default());
++        classic_closed.load_profile(&json!({"showRibbon": false, "openPalettes": [], "propertiesDockSide": "left", "ribbonDockedPanels": ["layers"]}).to_string());
++        assert!(classic_closed.ui.open_palettes.is_empty());
++        assert!(!classic_closed.ui.docking.layout().contains(&Panel::Properties));
++        assert_eq!(classic_closed.ui.properties_dock_side, PaletteSide::Left);
++    }
++
++    /// `options {"propertiesDockSide": …}` reads and sets the side and moves a docked Properties
++    /// there; a floating Properties window is left where it is.
++    #[test]
++    fn options_sets_properties_dock_side_and_moves_an_open_properties() {
++        let mut app = crate::CadApp::new(cadcraft_engine::Session::default(), crate::Services::default());
++        app.start("ui.hidepalettes");
++        sync_ribbon_docked(&mut app).unwrap();
++        command(&mut app, false, &json!({"operation": "open", "panel": "properties"})).unwrap();
++        assert_eq!(dock_side_of(app.ui.docking.layout(), Panel::Properties), Some(PaletteSide::Right));
++        let r = app.run("options", json!({"propertiesDockSide": "left"})).unwrap();
++        assert_eq!(r["propertiesDockSide"], "left");
++        assert_eq!(app.ui.properties_dock_side, PaletteSide::Left);
++        assert_eq!(dock_side_of(app.ui.docking.layout(), Panel::Properties), Some(PaletteSide::Left), "the open Properties moves to the left dock");
++        assert!(app.run("options", json!({"propertiesDockSide": "up"})).is_err());
++        let saved: Value = serde_json::from_str(&app.profile_json()).unwrap();
++        assert_eq!(saved["propertiesDockSide"], "left");
++        // Floating Properties: the side is remembered, the window stays floating.
++        command(&mut app, false, &json!({"operation": "float", "panel": "properties", "rect": [40, 120, 280, 340]})).unwrap();
++        let r = app.run("options", json!({"propertiesDockSide": "right"})).unwrap();
++        assert_eq!(r["propertiesDockSide"], "right");
++        assert!(app.ui.docking.layout().floating.iter().any(|w| w.contains(&Panel::Properties)), "a floating Properties is not docked by the side option");
++        assert!(dock_side_of(app.ui.docking.layout(), Panel::Properties).is_none());
 +    }
  }
 diff --git a/crates/ui-egui/src/i18n/ar.tsv b/crates/ui-egui/src/i18n/ar.tsv
@@ -1777,7 +2107,7 @@ index 2922934..b9ce136 100644
  	Display plot styles	显示打印样式
  	No plot style tables.	没有打印样式表。
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index d3e5b24..c4a6c3f 100644
+index d3e5b24..79866b7 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
 @@ -28,6 +28,7 @@ pub mod bedit;
@@ -1796,7 +2126,7 @@ index d3e5b24..c4a6c3f 100644
  pub mod save_changed;
  pub mod save_loss;
  pub mod shortcut_menus;
-@@ -112,6 +114,35 @@ pub struct UiState {
+@@ -112,6 +114,39 @@ pub struct UiState {
  
      pub interface_language: i18n::Preference,
      pub show_toolsets: bool,
@@ -1829,10 +2159,14 @@ index d3e5b24..c4a6c3f 100644
 +    /// The Classic style's movable toolbar groups in its two rows (see [`classic::ToolbarOrder`]),
 +    /// saved in `profile.json` as `classicToolbarOrder`.
 +    pub classic_toolbar_order: classic::ToolbarOrder,
++    /// The dock column the Properties palette opened on (`propertiesDockSide` in profile.json):
++    /// `left` or `right` (the default). Dragging Properties to the other side records it, and a
++    /// restart, a style switch or reopening the palette puts it back on that side.
++    pub properties_dock_side: docking::PaletteSide,
      pub show_palettes: bool,
      pub show_toolbar: bool,
      pub show_file_tabs: bool,
-@@ -214,6 +245,13 @@ impl Default for UiState {
+@@ -214,6 +249,14 @@ impl Default for UiState {
  
              interface_language: i18n::Preference::default(),
              show_toolsets: true,
@@ -1843,10 +2177,11 @@ index d3e5b24..c4a6c3f 100644
 +            classic_rect: None,
 +            open_palettes: Vec::new(),
 +            classic_toolbar_order: classic::ToolbarOrder::default(),
++            properties_dock_side: docking::PaletteSide::default(),
              show_palettes: true,
              show_toolbar: true,
              show_file_tabs: true,
-@@ -372,6 +410,8 @@ pub struct CadApp {
+@@ -372,6 +415,8 @@ pub struct CadApp {
      restore_modifiers: Option<egui::Modifiers>,
      /// The panel arrangement the dock shows and the panels' specs ([`docking::LiveDock`]).
      pub(crate) dock: docking::LiveDock,
@@ -1855,7 +2190,7 @@ index d3e5b24..c4a6c3f 100644
      /// Who CADCraft is to the framework's dock and dialogs ([`framework`]).
      framework_host: std::sync::Arc<craft_host::Host>,
      /// The framework dialogs CADCraft keeps open (the update dialogs), run after its own UI.
-@@ -488,6 +528,7 @@ impl CadApp {
+@@ -488,6 +533,7 @@ impl CadApp {
              fired_edits: Vec::new(),
              restore_modifiers: None,
              dock: docking::LiveDock::default(),
@@ -1863,7 +2198,7 @@ index d3e5b24..c4a6c3f 100644
              framework_host: framework::host(),
              framework_dialogs: craft_ui::dialog::DialogHost::default(),
              synthetic_injected: false,
-@@ -809,6 +850,47 @@ impl CadApp {
+@@ -809,6 +855,47 @@ impl CadApp {
          self.session.bars_shown = cadcraft_engine::cmd::interface::InterfaceBars { menubar: self.ui.in_window_menu, toolbar: self.ui.show_toolbar };
      }
  
@@ -1911,7 +2246,7 @@ index d3e5b24..c4a6c3f 100644
      /// The theme the interface shows now (the choice resolved against the OS appearance).
      pub fn shown_theme(&self) -> egui::Theme {
          self.shown_theme.unwrap_or_else(|| self.ui.theme.resolve(None))
-@@ -1379,7 +1461,9 @@ impl CadApp {
+@@ -1379,7 +1466,9 @@ impl CadApp {
          }
      }
  
@@ -1922,7 +2257,7 @@ index d3e5b24..c4a6c3f 100644
      fn draw(&mut self, ui: &mut egui::Ui) {
          let t0 = now_ms();
          if ui.ctx().current_pass_index() == 0 {
-@@ -1393,16 +1477,28 @@ impl CadApp {
+@@ -1393,16 +1482,28 @@ impl CadApp {
          if self.ui.in_window_menu {
              menus::menu_bar(self, ui);
          }
@@ -1996,22 +2331,23 @@ index 3f9fc60..3354b94 100644
      };
      Some(result)
 diff --git a/crates/ui-egui/src/options.rs b/crates/ui-egui/src/options.rs
-index 9005421..6629cd8 100644
+index 9005421..d6a8ab6 100644
 --- a/crates/ui-egui/src/options.rs
 +++ b/crates/ui-egui/src/options.rs
-@@ -21,6 +21,11 @@
+@@ -21,6 +21,12 @@
  //! | `rightClickDefault`, `rightClickEdit` | with the time-sensitive right-click off, a right-click with no command running and nothing (`Default`) or something (`Edit`) selected: `"menu"` (the shortcut menu, default) or `"repeat"` (the last command) |
  //! | `rightClickCommand` | a right-click while a command runs, with the time-sensitive right-click off: `"menu"` (default), `"enter"`, or `"menuWithOptions"` (the menu when the prompt has options, else Enter) |
  //! | `systemCursor` | keep the system cursor visible over the drawing area |
 +//! | `showRibbon` | the Ribbon under the menu bar (default: on); off is the AutoCAD 2008 Classic style |
 +//! | `ribbonDockedPanels` | palette panels docked into the top bar — the Ribbon's panels or the Classic toolbars' docked band (`layers`, `properties`, `blocks`, `externalReferences`), in order (string array) |
 +//! | `openPalettes` | the palette whose open state is kept across restarts and style switches: only `properties` (`["properties"]` while the Properties palette is open in the dock, else `[]`); the other palettes never open by themselves (string array) |
++//! | `propertiesDockSide` | the dock side the Properties palette opens on: `"left"` or `"right"` (the default); kept across restarts, style switches and closing/reopening the palette |
 +//! | `classicToolbarOrder` | the Classic toolbars' movable groups in their two rows: `standard` (Standard+Layers), `props` (the Properties colour and linetype drop-downs), `layerCombo` (the current-layer drop-down), `draw`, `modify`, `annotate` (`{"row1": [...], "row2": [...]}`) |
 +//! | `ribbonPanelOrder` | the Ribbon Home tab's panels in their dragged left-to-right order: built-in panel names (`Draw`, `Modify`, `Annotation`, `Layers`, `Block`, `Properties`) and docked palette ids (`layers`, `properties`, `blocks`, `externalReferences`) (string array) |
  //! | `systemTitleBar` | where the desktop leaves the window frame to the app (GNOME on Wayland), keep the desktop's frame instead of the framework's title bar with the window buttons |
  //! | `historyLines` | command-line history lines, 0–12 |
  //! | `modelBackground`, `paperBackground` | `"#rrggbb"`, or `null` for the default |
-@@ -247,6 +252,11 @@ struct UiChanges {
+@@ -247,6 +253,12 @@ struct UiChanges {
      right_click_edit: Option<IdleClick>,
      right_click_command: Option<CommandClick>,
      interface_scale: Option<f32>,
@@ -2019,11 +2355,12 @@ index 9005421..6629cd8 100644
 +    ribbon_docked_panels: Option<Vec<String>>,
 +    ribbon_panel_order: Option<Vec<String>>,
 +    open_palettes: Option<Vec<String>>,
++    properties_dock_side: Option<crate::docking::PaletteSide>,
 +    classic_toolbar_order: Option<crate::classic::ToolbarOrder>,
      check_updates_at_start: Option<bool>,
  }
  
-@@ -270,6 +280,51 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
+@@ -270,6 +282,55 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
          }
          "saveFormat" => c.save_format = Some(crate::SaveFormat::parse(text()?).ok_or("saveFormat must be dxf or dwg")?),
          "systemCursor" => c.system_cursor = Some(v.as_bool().ok_or("systemCursor must be true or false")?),
@@ -2069,13 +2406,17 @@ index 9005421..6629cd8 100644
 +            }
 +            c.open_palettes = Some(items);
 +        }
++        "propertiesDockSide" => {
++            c.properties_dock_side =
++                Some(crate::docking::PaletteSide::parse(text()?).ok_or("propertiesDockSide must be left or right")?);
++        }
 +        "classicToolbarOrder" => {
 +            c.classic_toolbar_order = Some(crate::classic::parse_order(v)?);
 +        }
          "systemTitleBar" => c.system_title_bar = Some(v.as_bool().ok_or("systemTitleBar must be true or false")?),
          "historyLines" => {
              let n = v.as_u64().filter(|n| *n <= crate::cmdline::MAX_LINES as u64).ok_or("historyLines must be a whole number from 0 to 12")?;
-@@ -333,6 +388,11 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
+@@ -333,6 +394,12 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
      m.insert("interfaceLanguage".into(), json!(app.ui.interface_language.code()));
      m.insert("saveFormat".into(), json!(app.ui.save_format.as_str()));
      m.insert("systemCursor".into(), json!(app.ui.system_cursor));
@@ -2083,14 +2424,18 @@ index 9005421..6629cd8 100644
 +    m.insert("ribbonDockedPanels".into(), json!(app.ui.ribbon_docked_panels));
 +    m.insert("ribbonPanelOrder".into(), json!(app.ui.ribbon_panel_order));
 +    m.insert("openPalettes".into(), json!(app.ui.open_palettes));
++    m.insert("propertiesDockSide".into(), json!(app.ui.properties_dock_side.as_str()));
 +    m.insert("classicToolbarOrder".into(), json!(crate::classic::resolved_order(&app.ui.classic_toolbar_order)));
      m.insert("systemTitleBar".into(), json!(app.ui.system_title_bar));
      m.insert("historyLines".into(), json!(app.ui.history_lines));
      m.insert("modelBackground".into(), color_json(o.model_background));
-@@ -393,6 +453,24 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
+@@ -393,6 +460,34 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
      if let Some(b) = ui.system_cursor {
          app.ui.system_cursor = b;
      }
++    if let Some(side) = ui.properties_dock_side {
++        app.ui.properties_dock_side = side;
++    }
 +    if let Some(b) = ui.show_ribbon {
 +        app.set_interface_style(!b);
 +    }
@@ -2109,10 +2454,17 @@ index 9005421..6629cd8 100644
 +    if let Some(order) = ui.classic_toolbar_order.clone() {
 +        app.ui.classic_toolbar_order = order;
 +    }
++    // A side chosen while Properties is docked on the other side moves it there (a hidden or
++    // floating Properties opens on the new side the next time it opens).
++    if ui.properties_dock_side.is_some() {
++        if let Err(error) = crate::docking::apply_properties_side(app) {
++            app.set_status(format!("The Properties palette could not be moved: {error}"));
++        }
++    }
      if let Some(b) = ui.system_title_bar {
          app.ui.system_title_bar = b;
      }
-@@ -492,6 +570,11 @@ impl CadApp {
+@@ -492,6 +587,12 @@ impl CadApp {
              "sysvars": cadcraft_engine::cmd::options::profile(&self.session),
              "aliases": cadcraft_engine::cmd::file::alias_profile(),
              "systemCursor": self.ui.system_cursor,
@@ -2120,11 +2472,12 @@ index 9005421..6629cd8 100644
 +            "ribbonDockedPanels": self.ui.ribbon_docked_panels,
 +            "ribbonPanelOrder": self.ui.ribbon_panel_order,
 +            "openPalettes": self.ui.open_palettes,
++            "propertiesDockSide": self.ui.properties_dock_side.as_str(),
 +            "classicToolbarOrder": crate::classic::resolved_order(&self.ui.classic_toolbar_order),
              "modelBackground": color_json(self.options.model_background),
              "paperBackground": color_json(self.options.paper_background),
              "selectionColor": color_json(self.options.selection_color),
-@@ -525,6 +608,11 @@ impl CadApp {
+@@ -525,6 +626,12 @@ impl CadApp {
          let mut c = UiChanges::default();
          for key in [
              "systemCursor",
@@ -2132,14 +2485,18 @@ index 9005421..6629cd8 100644
 +            "ribbonDockedPanels",
 +            "ribbonPanelOrder",
 +            "openPalettes",
++            "propertiesDockSide",
 +            "classicToolbarOrder",
              "modelBackground",
              "paperBackground",
              "selectionColor",
-@@ -564,6 +652,32 @@ impl CadApp {
+@@ -564,6 +671,35 @@ impl CadApp {
          if let Some(n) = c.interface_scale {
              self.options.interface_scale = n;
          }
++        if let Some(side) = c.properties_dock_side {
++            self.ui.properties_dock_side = side;
++        }
 +        if let Some(b) = c.show_ribbon {
 +            self.set_interface_style(!b);
 +        }
@@ -2581,10 +2938,10 @@ index 6605d60..64fd050 100644
      let mut out = None;
 diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
 new file mode 100644
-index 0000000..aab3a0b
+index 0000000..4462814
 --- /dev/null
 +++ b/crates/ui-egui/src/ribbon.rs
-@@ -0,0 +1,666 @@
+@@ -0,0 +1,799 @@
 +//! The Ribbon: a tabbed command bar under the menu bar, as Windows drafting users know it
 +//! (`UiState::show_ribbon`, on by default — ArtCraft Android build; Options ▸ Display or
 +//! `ui.set {"showRibbon": false}` switches to the AutoCAD 2008 Classic style). Its built-in panels
@@ -3015,6 +3372,117 @@ index 0000000..aab3a0b
 +    }
 +}
 +
++/// Height of a palette panel docked in the Classic toolbars' band: content-fit, with no name row
++/// under the body (the palette's name sits inline at the left).
++pub(crate) const CLASSIC_PANEL_H: f32 = 36.0;
++/// The Classic band's Properties panel: the selection summary and, with nothing selected, the
++/// property drop-downs on a second row, so it is a little taller.
++pub(crate) const CLASSIC_PANEL_H_PROPERTIES: f32 = 48.0;
++/// Width of the `×` (float the palette again) area at the right of a Classic docked palette panel.
++const CLASSIC_X_W: f32 = 20.0;
++/// Width of an icon in the Classic band's Layers tools row and the gaps between them.
++const CLASSIC_LAYER_ICON: f32 = 18.0;
++const CLASSIC_LAYER_GAP: f32 = 1.0;
++
++/// Height of a palette panel docked in the Classic toolbars' band.
++pub(crate) fn classic_panel_height(panel: Panel) -> f32 {
++    match panel {
++        Panel::Properties => CLASSIC_PANEL_H_PROPERTIES,
++        _ => CLASSIC_PANEL_H,
++    }
++}
++
++/// Height of the Classic toolbars' docked band for the palettes `ids`: the tallest panel.
++pub(crate) fn classic_docked_height(ids: &[String]) -> f32 {
++    ids.iter().filter_map(|id| dockable_panel(id)).map(classic_panel_height).fold(0.0, f32::max)
++}
++
++/// Width of a palette panel in the Classic band: its controls and the palette's name inline at the
++/// left, wide enough for the controls in one row (the band scrolls sideways).
++fn classic_docked_width(panel: Panel) -> f32 {
++    match panel {
++        Panel::Layers => 372.0,
++        Panel::Properties => 344.0,
++        Panel::Blocks => 300.0,
++        Panel::ExternalRefs => 300.0,
++        _ => 240.0,
++    }
++}
++
++/// A palette docked in the Classic toolbars' band: a slim, content-fit panel in place of the
++/// Ribbon's taller panel — the palette's own compact controls, its name inline at the left in
++/// small dim text and a small × at the right that floats the palette as a window again. Dragging
++/// the panel sets the [`PanelDrag`] payload so the band can reorder it, or float it again when it
++/// is dropped outside the toolbar. Returns the panel's rect and the palette when × was pressed.
++pub(crate) fn classic_docked_palette_panel(app: &mut CadApp, ui: &mut egui::Ui, panel: Panel) -> (Rect, Option<Panel>) {
++    let t = Tokens::get();
++    let pid = panel.id();
++    let w = classic_docked_width(panel);
++    let h = classic_panel_height(panel);
++    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click_and_drag());
++    let fill = if resp.dragged() {
++        t.tab_active
++    } else if resp.hovered() {
++        t.control_hover.gamma_multiply(0.3)
++    } else {
++        t.panel
++    };
++    ui.painter().rect_filled(rect, 3.0, fill);
++    if resp.dragged() || resp.hovered() {
++        ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
++    }
++    if resp.drag_started() || (resp.dragged() && !egui::DragAndDrop::has_payload_of_type::<PanelDrag>(ui.ctx())) {
++        egui::DragAndDrop::set_payload(ui.ctx(), PanelDrag(pid.to_string()));
++    }
++    // The palette's name, small and dim, inline at the left instead of a row of its own.
++    let galley = ui.painter().layout_no_wrap(crate::i18n::t(panel.label()).to_string(), egui::FontId::proportional(11.0), t.text_dim);
++    let name_w = galley.size().x.min(w * 0.3);
++    ui.painter().galley(pos2(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0), galley, t.text_dim);
++    let content = Rect::from_min_max(
++        pos2(rect.left() + 6.0 + name_w + 5.0, rect.top() + 2.0),
++        pos2(rect.right() - CLASSIC_X_W, rect.bottom() - 2.0),
++    );
++    // Properties lays its two compact rows out top to bottom; the others are one row of controls.
++    let layout = if panel == Panel::Properties {
++        egui::Layout::top_down(egui::Align::Min)
++    } else {
++        egui::Layout::left_to_right(egui::Align::Center)
++    };
++    ui.scope_builder(egui::UiBuilder::new().max_rect(content).layout(layout), |ui| classic_docked_body(app, ui, panel, content.size()));
++    // The small × at the right floats the palette as a window again.
++    let xr = Rect::from_center_size(pos2(rect.right() - CLASSIC_X_W * 0.5, rect.center().y), vec2(18.0, 18.0));
++    let xresp = ui.interact(xr, ui.scope_id().with(("classic_ribbon_float", pid)), Sense::click());
++    let xcol = if xresp.hovered() { t.accent } else { t.text_dim };
++    ui.painter().text(xr.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(13.0), xcol);
++    icons::describe_control(ui, &xresp, "Float Palette", None, false);
++    let mut floated = None;
++    if xresp.on_hover_text(crate::tl!("Float Palette")).clicked() {
++        floated = Some(panel);
++    }
++    let _ = resp.on_hover_text(crate::tl!("Drag to reorder · × floats the palette"));
++    (rect, floated)
++}
++
++/// The controls of a palette docked in the Classic toolbars' band, fitted to the panel's height.
++fn classic_docked_body(app: &mut CadApp, ui: &mut egui::Ui, panel: Panel, size: egui::Vec2) {
++    match panel {
++        Panel::Layers => {
++            // The layer tools and the current-layer drop-down share one row here: the tools take
++            // their icons' width and the drop-down the rest of the panel.
++            let n = crate::palettes::LAYER_TOOLS.len() as f32;
++            let tools = n * CLASSIC_LAYER_ICON + (n - 1.0).max(0.0) * CLASSIC_LAYER_GAP;
++            crate::palettes::layer_tools_row(app, ui, CLASSIC_LAYER_ICON, 0.0, CLASSIC_LAYER_GAP);
++            ui.add_space(3.0);
++            let combo = (size.x - tools - 3.0).max(90.0);
++            crate::palettes::current_layer_combo(app, ui, combo, 24.0);
++        }
++        Panel::Properties => crate::palettes::properties_compact(app, ui, size.x),
++        Panel::Blocks => crate::blocks_palette::ribbon_panel(app, ui),
++        Panel::ExternalRefs => crate::xrefs::ribbon_panel(app, ui),
++        _ => {}
++    }
++}
++
 +/// Take a palette out of the top bar (the Ribbon or the Classic toolbar) and float it again: at
 +/// `at` when it was dragged out and dropped there, else at the place its floating window had
 +/// before it was docked, or a default spot under the bar.
@@ -3249,6 +3717,28 @@ index 0000000..aab3a0b
 +        assert!(closed.ui.open_palettes.is_empty());
 +        assert!(!closed.ui.docking.layout().contains(&Panel::Properties));
 +        assert!(closed.ui.show_ribbon);
++    }
++
++    #[test]
++    fn the_classic_docked_band_is_content_fit_and_slimmer_than_the_ribbon_panels() {
++        // One row of controls: a slim 36 dp panel (Properties' two rows: 48 dp), well under the
++        // Ribbon's docked panel, which keeps its 75 dp body and name row untouched.
++        assert_eq!(classic_panel_height(Panel::Layers), CLASSIC_PANEL_H);
++        assert_eq!(classic_panel_height(Panel::Blocks), CLASSIC_PANEL_H);
++        assert_eq!(classic_panel_height(Panel::ExternalRefs), CLASSIC_PANEL_H);
++        assert_eq!(classic_panel_height(Panel::Properties), CLASSIC_PANEL_H_PROPERTIES);
++        assert!(CLASSIC_PANEL_H <= 40.0, "the one-row Classic panel stays about 36-40 dp");
++        assert!(CLASSIC_PANEL_H < DOCKED_H && CLASSIC_PANEL_H_PROPERTIES < DOCKED_H);
++        let ids: Vec<String> = ["layers", "blocks"].map(String::from).to_vec();
++        assert_eq!(classic_docked_height(&ids), CLASSIC_PANEL_H);
++        let ids: Vec<String> = ["layers", "properties", "blocks"].map(String::from).to_vec();
++        assert_eq!(classic_docked_height(&ids), CLASSIC_PANEL_H_PROPERTIES, "the band fits its tallest panel");
++        assert_eq!(classic_docked_height(&[]), 0.0);
++        assert_eq!(classic_docked_height(&["not.a.panel".to_string()]), 0.0);
++        // The panel widths leave room for the palette's name inline and its ×.
++        for panel in DOCKABLE {
++            assert!(classic_docked_width(*panel) > 200.0 && classic_docked_width(*panel) < 500.0);
++        }
 +    }
 +}
 diff --git a/crates/ui-egui/src/xrefs.rs b/crates/ui-egui/src/xrefs.rs
