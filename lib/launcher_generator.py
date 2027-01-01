@@ -36,7 +36,7 @@ marker = android_dir / ".artcraft-android-builder-generated"
 # Bump this whenever the generated launcher template changes so stale wrappers (which live in the
 # source checkout and would otherwise be preserved forever) are regenerated automatically instead
 # of failing against a newer app API.
-GENERATOR_VERSION = "100"
+GENERATOR_VERSION = "101"
 
 # Official Storytold suite apps use the fork's GPU canvas/compositor, GPU export and 3D renderers.
 # Those features need Vulkan capabilities the Android GLES backend lacks or never converges on
@@ -3794,11 +3794,13 @@ PERSIST_AFTER_LOAD = {
     "gridcraft": "            inner.open_backstage(@UI@::backstage::Page::Home);\n",
     "deckcraft": "            inner.open_backstage(@UI@::backstage::Page::Home);\n",
     # CADCraft phones: the Ribbon across the top (upstream PR #2704, default on in the patched
-    # crates/ui-egui) carries the Tool Sets and the Layers/Properties tool rows, so while it is on
-    # the two side panels (left Tool Sets, right Layers/Properties) start hidden and the drawing
-    # gets the width. Window ▸ Tool Sets / Layers Palette / Properties Inspector bring them back;
-    # turning the Ribbon off in Options ▸ Display leaves them shown.
-    "cadcraft": "            if inner.ui.show_ribbon {\n"
+    # crates/ui-egui) carries the Tool Sets and the Layers/Properties tool rows, so on a first
+    # launch (no palette state saved in profile.json) the two side panels (left Tool Sets, right
+    # Layers/Properties) start hidden and the drawing gets the width. Window ▸ Tool Sets / Layers
+    # Palette / Properties Inspector open them, and profile.json's openPalettes remembers which
+    # palettes are open: the loader already restored them, so a palette the user left open (or
+    # closed) keeps that state after a restart while the Ribbon is on.
+    "cadcraft": "            if inner.ui.show_ribbon && inner.ui.open_palettes.is_empty() {\n"
     "                inner.ui.show_toolsets = false;\n"
     "                inner.ui.show_palettes = false;\n"
     "            }\n",
