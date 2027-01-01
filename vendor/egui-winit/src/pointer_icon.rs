@@ -50,14 +50,19 @@ mod ty {
     pub const ZOOM_OUT: i32 = 1019;
     pub const GRAB: i32 = 1020;
     pub const GRABBING: i32 = 1021;
+    /// `TYPE_NULL`: no icon. The Activity hides the system pointer with a transparent 1x1 icon
+    /// (Android has no hide call) while the app draws its own cursor over the surface.
+    pub const HIDDEN: i32 = 0;
 }
 
 /// The `android.view.PointerIcon` type for an [`egui::CursorIcon`].
 ///
 /// `None` means "leave Android's pointer icon alone" — for the variants that have no sensible
-/// native counterpart (`Progress`, the edge-specific resize arrows reusing the axis arrow, and
-/// `None`/hidden cursors). Returning `None` rather than a guess keeps a plain arrow from
-/// flickering in where the interface asked for something the platform cannot draw.
+/// native counterpart (`Progress`, `Wait`, and the edge-specific resize arrows reusing the axis
+/// arrow). `CursorIcon::None` is different: the app asked for no system cursor at all because it
+/// draws its own (CADCraft's crosshair in the drawing area), so it maps to [`ty::HIDDEN`] and the
+/// Activity swaps in a transparent pointer icon. A system pointer drawn by Android moves at
+/// hardware speed, so leaving it visible under an app-drawn cursor makes the drawn one look laggy.
 pub fn pointer_icon_type(cursor: egui::CursorIcon) -> Option<i32> {
     use egui::CursorIcon as C;
     Some(match cursor {
@@ -90,9 +95,12 @@ pub fn pointer_icon_type(cursor: egui::CursorIcon) -> Option<i32> {
         C::ResizeNorth | C::ResizeSouth => ty::VERTICAL_DOUBLE_ARROW,
         C::ResizeNorthEast | C::ResizeSouthWest => ty::TOP_RIGHT_DIAGONAL_DOUBLE_ARROW,
         C::ResizeNorthWest | C::ResizeSouthEast => ty::TOP_LEFT_DIAGONAL_DOUBLE_ARROW,
-        // `Progress`/`Wait` would mean a spinner; `None` means no cursor at all. Android has
-        // no per-view animated spinner icon, so leave the current one in place.
-        C::Progress | C::Wait | C::None => return None,
+        // No system cursor: the app draws its own (CADCraft's canvas crosshair). Hidden with a
+        // transparent icon in the Activity.
+        C::None => ty::HIDDEN,
+        // `Progress`/`Wait` would mean a spinner; Android has no per-view animated spinner icon,
+        // so leave the current one in place.
+        C::Progress | C::Wait => return None,
     })
 }
 
@@ -355,11 +363,18 @@ mod tests {
 
     #[test]
     fn no_native_counterpart_is_left_alone() {
-        // These would otherwise flash an arrow where the interface asked for a spinner (or
-        // nothing at all), so they must not produce an icon type.
+        // These would otherwise flash an arrow where the interface asked for a spinner, so they
+        // must not produce an icon type.
         assert_eq!(pointer_icon_type(C::Progress), None);
         assert_eq!(pointer_icon_type(C::Wait), None);
-        assert_eq!(pointer_icon_type(C::None), None);
+    }
+
+    #[test]
+    fn hidden_cursor_hides_the_system_pointer() {
+        // `CursorIcon::None` is the app drawing its own cursor (CADCraft's crosshair): the
+        // Activity swaps in a transparent icon for TYPE_NULL (0).
+        assert_eq!(pointer_icon_type(C::None), Some(ty::HIDDEN));
+        assert_eq!(ty::HIDDEN, 0);
     }
 
     #[test]

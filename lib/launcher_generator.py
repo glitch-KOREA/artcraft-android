@@ -36,7 +36,7 @@ marker = android_dir / ".artcraft-android-builder-generated"
 # Bump this whenever the generated launcher template changes so stale wrappers (which live in the
 # source checkout and would otherwise be preserved forever) are regenerated automatically instead
 # of failing against a newer app API.
-GENERATOR_VERSION = "104"
+GENERATOR_VERSION = "105"
 
 # Official Storytold suite apps use the fork's GPU canvas/compositor, GPU export and 3D renderers.
 # Those features need Vulkan capabilities the Android GLES backend lacks or never converges on
@@ -6366,6 +6366,16 @@ impl eframe::App for AndroidShell {{
         "cadcraft": (
             "            install_cadcraft_io();\n"
             "            cadcraft_ui_egui::framework::install_headless(&cc.egui_ctx);\n"
+            "            // The desktop app hands the canvas its wgpu render state (`Started::install` ->\n"
+            "            // `CadApp::set_wgpu`). Without it the Android canvas stays on the CPU path and\n"
+            "            // tessellates the whole display list every frame, so a mouse crosshair lags far\n"
+            "            // behind the system pointer on a real drawing. Install the GPU canvas, and cap\n"
+            "            // animation frames as the desktop does when presenting without vsync.\n"
+            "            if let Some(rs) = cc.wgpu_render_state.as_ref() {\n"
+            "                shell.inner.set_wgpu(rs, None);\n"
+            "                shell.inner.frame_cap = Some(cadcraft_ui_egui::gpu::FrameCap::new(240));\n"
+            "                log::info!(\"gpu canvas installed: {}\", shell.inner.canvas.gpu.is_some());\n"
+            "            }\n"
         ),
         "deckcraft": (
             (
@@ -6536,6 +6546,14 @@ impl eframe::App for AndroidShell {{
         # User font folders: SHX text/big fonts and TTF/OTF fonts the drawing's styles name.
         app_start_call = "    refresh_cadcraft_user_fonts(&android_app);\n"
 
+    # CADCraft draws its own crosshair (and hides the system pointer over the drawing), so every
+    # frame the swapchain holds back shows as cursor lag — the same reason the desktop app
+    # presents without vsync (CADCRAFT_VSYNC=0 -> AutoNoVsync + FrameCap 240). Do the same on
+    # Android: AutoNoVsync resolves to Immediate, then Mailbox, then Fifo where unsupported.
+    present_mode_line = ""
+    if app == "cadcraft":
+        present_mode_line = "    options.wgpu_options.surface.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;\n"
+
     if saf:
         entry = f'''//! Generated Android launcher for {title}.
 //! Starts the app's egui UI with Android Storage Access Framework (SAF) file services plus the
@@ -6601,7 +6619,7 @@ fn android_main(android_app: android_activity::AndroidApp) {{
     // do not re-impose egui's 8192 px default cap here, which sends documents wider or taller
     // than that to the CPU compositor (the desktop apps raise it in their gpu_canvas too).
 {gpu_backend_comment}    options.wgpu_options.surface.desired_maximum_frame_latency = Some(1);
-    let gpu_state_dir = android_app.internal_data_path().or_else(|| android_app.external_data_path()).unwrap_or_else(|| std::path::PathBuf::from("."));
+{present_mode_line}    let gpu_state_dir = android_app.internal_data_path().or_else(|| android_app.external_data_path()).unwrap_or_else(|| std::path::PathBuf::from("."));
     let gpu_guard = {gpu_configure}(&mut options, &gpu_state_dir);
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {{
         create.instance_descriptor.flags = eframe::wgpu::InstanceFlags::empty();
@@ -6698,7 +6716,7 @@ fn android_main(android_app: android_activity::AndroidApp) {{
     // do not re-impose egui's 8192 px default cap here, which sends documents wider or taller
     // than that to the CPU compositor (the desktop apps raise it in their gpu_canvas too).
 {gpu_backend_comment}    options.wgpu_options.surface.desired_maximum_frame_latency = Some(1);
-    let gpu_state_dir = android_app.internal_data_path().or_else(|| android_app.external_data_path()).unwrap_or_else(|| std::path::PathBuf::from("."));
+{present_mode_line}    let gpu_state_dir = android_app.internal_data_path().or_else(|| android_app.external_data_path()).unwrap_or_else(|| std::path::PathBuf::from("."));
     let gpu_guard = {gpu_configure}(&mut options, &gpu_state_dir);
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {{
         create.instance_descriptor.flags = eframe::wgpu::InstanceFlags::empty();

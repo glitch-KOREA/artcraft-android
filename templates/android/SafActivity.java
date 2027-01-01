@@ -1600,8 +1600,20 @@ public final class __CLASS__ extends NativeActivity {
                 if (window == null) return;
                 View decor = window.getDecorView();
                 if (decor == null) return;
-                android.view.PointerIcon icon =
-                        android.view.PointerIcon.getSystemIcon(this, pointerIconType);
+                android.view.PointerIcon icon;
+                if (pointerIconType == 0) {
+                    // TYPE_NULL: the app draws its own cursor over this surface and asked egui to
+                    // hide the system one (CursorIcon::None). Android has no hide API, so point
+                    // the system pointer at a 1x1 transparent bitmap; otherwise Android's fast
+                    // hardware pointer races ahead of the app-drawn crosshair and looks like lag.
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return;
+                    android.graphics.Bitmap blank = android.graphics.Bitmap.createBitmap(
+                            1, 1, android.graphics.Bitmap.Config.ARGB_8888);
+                    blank.eraseColor(0);
+                    icon = android.view.PointerIcon.load(blank, 0.0f, 0.0f);
+                } else {
+                    icon = android.view.PointerIcon.getSystemIcon(this, pointerIconType);
+                }
                 applyPointerIconRecursive(decor, icon);
             } catch (Throwable error) {
                 ALogger.w(TAG, "Could not set surface pointer icon", error);

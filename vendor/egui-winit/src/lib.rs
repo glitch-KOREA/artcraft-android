@@ -1973,8 +1973,9 @@ impl State {
         // never reaches the screen: a mouse keeps Android's default arrow over text, buttons,
         // and splitters alike. Forward it to the Activity's surface view as a system pointer
         // icon instead. This runs only when the icon really changed (the dedupe above returns
-        // early otherwise), so a still pointer costs no JNI traffic at all. (`None` icons are
-        // excluded by `pointer_icon_type` itself.)
+        // early otherwise), so a still pointer costs no JNI traffic at all. `CursorIcon::None`
+        // (the app draws its own cursor, e.g. CADCraft's crosshair) hides the system pointer with
+        // a transparent icon in the Activity; `Progress`/`Wait` leave the current icon alone.
         #[cfg(target_os = "android")]
         crate::pointer_icon::apply(cursor_icon);
     }
