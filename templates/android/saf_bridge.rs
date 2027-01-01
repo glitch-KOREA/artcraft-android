@@ -102,6 +102,33 @@ mod saf {
             }
         }
 
+        /// The Activity's AndroidApp, for host callbacks that need the activity pointer (user
+        /// font rescan toasted when "All files access" is already granted).
+        pub fn android_app(&self) -> AndroidApp {
+            self.app.clone()
+        }
+
+        /// Whether the Activity currently has broad device file access: Android 11+ "All files
+        /// access", or the legacy storage permission on Android 10 and older.
+        pub fn has_storage_permission(&self) -> bool {
+            let result = self.vm.attach_current_thread(|env| -> jni::errors::Result<bool> {
+                let activity_raw = self.app.activity_as_ptr() as jni::sys::jobject;
+                // SAFETY: AndroidApp retains this global Activity reference.
+                let activity = unsafe { env.as_cast_raw::<JObject>(&activity_raw)? };
+                let granted = env
+                    .call_method(&*activity, jni_str!("safHasAllFilesAccess"), jni_sig!("()Z"), &[])?
+                    .z()?;
+                Ok(granted)
+            });
+            match result {
+                Ok(granted) => granted,
+                Err(error) => {
+                    log::error!("Could not read Android file access status: {error}");
+                    false
+                }
+            }
+        }
+
         /// Ask the Activity for microphone / audio recording permission (SoundCraft).
         pub fn request_microphone_permission(&self) {
             let result = self.vm.attach_current_thread(|env| -> jni::errors::Result<()> {

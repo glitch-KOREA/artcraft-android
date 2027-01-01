@@ -36,7 +36,7 @@ marker = android_dir / ".artcraft-android-builder-generated"
 # Bump this whenever the generated launcher template changes so stale wrappers (which live in the
 # source checkout and would otherwise be preserved forever) are regenerated automatically instead
 # of failing against a newer app API.
-GENERATOR_VERSION = "103"
+GENERATOR_VERSION = "104"
 
 # Official Storytold suite apps use the fork's GPU canvas/compositor, GPU export and 3D renderers.
 # Those features need Vulkan capabilities the Android GLES backend lacks or never converges on
@@ -1557,6 +1557,9 @@ fn saf_services(bridge: saf::Bridge, state: Arc<SafState>, _inbox: SafInbox) -> 
     let save_state = Arc::clone(&state);
     let lisp_bridge = bridge.clone_ref();
     let lisp_state = Arc::clone(&state);
+    let access_status_bridge = bridge.clone_ref();
+    let access_request_bridge = bridge.clone_ref();
+    let fonts_bridge = bridge.clone_ref();
     Services {
         pick_open: Some(Box::new(move || saf_open_paths(&open_bridge, &open_state).into_iter().next())),
         pick_save: Some(Box::new(move |name: &str| saf_save_path(&save_bridge, &save_state, name))),
@@ -1564,6 +1567,20 @@ fn saf_services(bridge: saf::Bridge, state: Arc<SafState>, _inbox: SafInbox) -> 
         // to asking for a file name on the command line (no path the app can read on Android).
         // Open the system picker like `pick_open`; the staged private copy is the path APPLOAD loads.
         pick_lisp: Some(Box::new(move |_dir: &str| saf_open_paths(&lisp_bridge, &lisp_state).into_iter().next())),
+        // Options ▸ Open and Save: Android "All files access" status/request and the user font
+        // rescan (SHX/TTF toast), so fonts in shared folders can be allowed and picked up
+        // without restarting the app.
+        all_files_access: Some(cadcraft_ui_egui::AllFilesAccess {
+            is_granted: Box::new(move || access_status_bridge.has_storage_permission()),
+            request: Box::new(move || {
+                if access_request_bridge.has_storage_permission() {
+                    rescan_cadcraft_user_fonts_now(&access_request_bridge.android_app());
+                } else {
+                    access_request_bridge.request_storage_permission();
+                }
+            }),
+            reload_fonts: Box::new(move || rescan_cadcraft_user_fonts_now(&fonts_bridge.android_app())),
+        }),
         ..Services::default()
     }
 }
@@ -5677,6 +5694,43 @@ fn refresh_cadcraft_user_fonts_from(app: &AndroidApp, announce: bool) -> bool {
 /// Register the user font folders at startup (before the first drawing is laid out).
 fn refresh_cadcraft_user_fonts(app: &AndroidApp) {
     refresh_cadcraft_user_fonts_from(app, false);
+}
+
+/// Options ▸ Open and Save ▸ Reload Fonts / the all-files-access button when it is already
+/// granted: rescan the user font folders right away (even when their stamps look unchanged)
+/// and always show a toast with the SHX/TTF counts, so the user sees the result without
+/// restarting the app.
+fn rescan_cadcraft_user_fonts_now(app: &AndroidApp) {
+    let dirs = cadcraft_user_font_dirs(app);
+    let state: Vec<(std::path::PathBuf, u64, u64)> = dirs.iter().map(|d| cadcraft_font_dir_stamp(d)).collect();
+    {
+        let mut last = CADCRAFT_USER_FONT_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        *last = Some(state);
+    }
+    let paths: Vec<String> = dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect();
+    if cadcraft_engine::fonts::ttf::font_dirs() == paths {
+        cadcraft_engine::fonts::ttf::rescan();
+    } else {
+        cadcraft_engine::fonts::ttf::set_font_dirs(&paths);
+    }
+    let (mut shx, mut outline) = (0usize, 0usize);
+    let mut listing = Vec::new();
+    for dir in &dirs {
+        let (s, o) = cadcraft_count_fonts(dir);
+        shx += s;
+        outline += o;
+        listing.push(format!("{} [shx {}, ttf {}]", dir.display(), s, o));
+    }
+    log::info!(
+        "CADCraft user font folders ({}): {}",
+        dirs.len(),
+        if listing.is_empty() { "(none)".to_string() } else { listing.join("; ") }
+    );
+    log::info!("CADCraft user fonts rescanned: {} SHX, {} TTF/OTF/TTC in the user folders", shx, outline);
+    android_show_toast(
+        app,
+        &format!("CADCraft: 사용자 폰트 {}개 불러옴 (SHX {}, TTF {})", shx + outline, shx, outline),
+    );
 }
 
 /// Called when the app comes back to the foreground: fonts copied into a folder while it was in

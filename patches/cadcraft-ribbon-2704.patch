@@ -1,3 +1,15 @@
+diff --git a/apps/cadcraft/src/main.rs b/apps/cadcraft/src/main.rs
+index 3b087dc..6451c29 100644
+--- a/apps/cadcraft/src/main.rs
++++ b/apps/cadcraft/src/main.rs
+@@ -227,6 +227,7 @@ fn services() -> Services {
+         open_folder: Some(Box::new(|dir: &str| open_folder(dir).map_err(Into::into))),
+         // Set in `main` once the Nightly session record exists.
+         at_exit: None,
++        all_files_access: None,
+     }
+ }
+ 
 diff --git a/crates/ui-egui/src/blocks_palette.rs b/crates/ui-egui/src/blocks_palette.rs
 index 59733cd..881a73d 100644
 --- a/crates/ui-egui/src/blocks_palette.rs
@@ -140,10 +152,10 @@ index 15d2dfd..eb342e1 100644
  fn viewports_freezing_hidden(app: &mut CadApp) -> (String, String) {
 diff --git a/crates/ui-egui/src/classic.rs b/crates/ui-egui/src/classic.rs
 new file mode 100644
-index 0000000..493031a
+index 0000000..1dd60d3
 --- /dev/null
 +++ b/crates/ui-egui/src/classic.rs
-@@ -0,0 +1,856 @@
+@@ -0,0 +1,1438 @@
 +//! The AutoCAD 2008 Classic style: two rows of 26 dp toolbar icons (32 dp rows, 68 dp in all)
 +//! under the menu bar instead of the Ribbon and the left Tool Sets column, as AutoCAD 2008's
 +//! AutoCAD Classic workspace has. The first row is the Standard + Layers group, the Properties
@@ -170,6 +182,7 @@ index 0000000..493031a
 +//! as a window again, and dragging it along the band moves it among the docked palettes
 +//! (`ribbonPanelOrder`).
 +
++use std::collections::BTreeMap;
 +use std::time::Duration;
 +
 +use egui::scroll_area::{DragScroll, ScrollSource};
@@ -188,9 +201,14 @@ index 0000000..493031a
 +pub(crate) const ICON: f32 = 26.0;
 +pub(crate) const ROW_H: f32 = 32.0;
 +const ROW_GAP: f32 = 2.0;
-+/// Width of the Ribbon switch at the right of the first row.
-+const SWITCH_W: f32 = 72.0;
++/// Width of the fixed controls at the right of the first row: the Ribbon switch and the small
++/// toolbar menu (`+`) button beside it.
++const RIBBON_W: f32 = 62.0;
++const TOOLBAR_MENU_W: f32 = 26.0;
++const SWITCH_W: f32 = RIBBON_W + TOOLBAR_MENU_W + 4.0;
 +const SWITCH_FONT: f32 = 14.5;
++/// Width of the compact × that hides a docked group (between the group and its separator).
++const GROUP_X_W: f32 = 16.0;
 +/// Gap between two icons of a row (their 26 dp squares stay separate touch targets).
 +const ICON_GAP: f32 = 2.0;
 +/// Width of the current-layer drop-down in the first row.
@@ -205,8 +223,232 @@ index 0000000..493031a
 +const MOVE_CANCEL: f32 = 12.0;
 +
 +/// The total height of the two Classic toolbar rows, in points.
++#[cfg(test)]
 +const fn total_height() -> f32 {
 +    ROW_H * 2.0 + ROW_GAP + 2.0
++}
++
++/// Height of the toolbar rows when row 2 has nothing docked: one row and its padding. When even
++/// row 1 has no docked groups, that row still carries the Ribbon switch and the toolbar menu.
++fn rows_height(show_row2: bool) -> f32 {
++    ROW_H + if show_row2 { ROW_GAP + ROW_H } else { 0.0 } + 2.0
++}
++
++/// What the Classic toolbar menu shows for one group: docked (in the toolbar), floating (its own
++/// window) or hidden (closed, reopened from the menu).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum ToolbarMode {
++    Docked,
++    Floating,
++    Hidden,
++}
++
++/// The label a toolbar group wears in the toolbar menu, its floating window title and messages.
++pub fn group_label(id: &str) -> &'static str {
++    match id {
++        GROUP_STANDARD => "Standard",
++        GROUP_PROPS => "Properties",
++        GROUP_LAYER_COMBO => "Current Layer",
++        GROUP_DRAW => "Draw",
++        GROUP_MODIFY => "Modify",
++        GROUP_ANNOTATE => "Annotation",
++        _ => "Toolbar",
++    }
++}
++
++/// The group's mode as the toolbar shows it now. A hidden group is always hidden; a floating
++/// entry whose group is hidden or unknown is ignored elsewhere ([`normalized_floating`]).
++pub fn group_mode(hidden: &[String], floating: &BTreeMap<String, [f32; 2]>, id: &str) -> ToolbarMode {
++    if hidden.iter().any(|h| h == id) {
++        ToolbarMode::Hidden
++    } else if floating.contains_key(id) {
++        ToolbarMode::Floating
++    } else {
++        ToolbarMode::Docked
++    }
++}
++
++/// The hidden ids as saved: known groups only, in `GROUPS` order, once each.
++pub fn normalized_hidden(ids: &[String]) -> Vec<String> {
++    GROUPS.iter().filter(|id| ids.iter().any(|h| h.trim() == **id)).map(|id| (*id).to_string()).collect()
++}
++
++/// The floating positions as saved: known groups, not hidden, finite positions, one each.
++pub fn normalized_floating(map: &BTreeMap<String, [f32; 2]>, hidden: &[String]) -> BTreeMap<String, [f32; 2]> {
++    let clean_hidden = normalized_hidden(hidden);
++    map.iter()
++        .filter(|(id, pos)| GROUPS.contains(&id.as_str()) && !clean_hidden.iter().any(|h| h == *id) && pos[0].is_finite() && pos[1].is_finite())
++        .map(|(id, pos)| (id.clone(), *pos))
++        .collect()
++}
++
++/// Parse a saved `classicHiddenToolbars` (an array of group ids): unknown ids and repeats are
++/// dropped.
++pub fn parse_hidden(v: &serde_json::Value) -> Result<Vec<String>, String> {
++    let list = v.as_array().ok_or("classicHiddenToolbars must be an array of group ids")?;
++    let ids: Vec<String> = list.iter().filter_map(|entry| entry.as_str().map(|s| s.trim().to_string())).collect();
++    Ok(normalized_hidden(&ids))
++}
++
++/// One saved floating position `[x, y]`.
++fn parse_pos(v: &serde_json::Value) -> Option<[f32; 2]> {
++    let arr = v.as_array()?;
++    if arr.len() != 2 {
++        return None;
++    }
++    let x = arr[0].as_f64()? as f32;
++    let y = arr[1].as_f64()? as f32;
++    (x.is_finite() && y.is_finite()).then_some([x, y])
++}
++
++/// Parse a saved `classicFloatingToolbars` (`{"draw": [x, y], ...}`): unknown ids are dropped,
++/// known ids need a finite `[x, y]` position.
++pub fn parse_floating(v: &serde_json::Value) -> Result<BTreeMap<String, [f32; 2]>, String> {
++    let obj = v.as_object().ok_or("classicFloatingToolbars must be an object mapping group ids to [x, y]")?;
++    let mut out = BTreeMap::new();
++    for (raw_id, value) in obj {
++        let id = raw_id.trim();
++        if !GROUPS.contains(&id) || value.is_null() {
++            continue;
++        }
++        let pos = parse_pos(value)
++            .or_else(|| value.get("pos").and_then(parse_pos))
++            .or_else(|| value.get("position").and_then(parse_pos))
++            .ok_or_else(|| format!("classicFloatingToolbars.{id} must be [x, y] (finite numbers)"))?;
++        out.insert(id.to_string(), pos);
++    }
++    Ok(out)
++}
++
++/// Parse the combined `classicToolbars` form: an object keyed by group id whose value is
++/// `"docked"`, `"floating"`, `"hidden"`, or an object such as
++/// `{"state": "floating", "pos": [x, y]}`. Only the named groups change; other groups keep the
++/// `hidden`/`floating` state already accumulated.
++pub fn parse_combined(
++    v: &serde_json::Value,
++    hidden: &mut Vec<String>,
++    floating: &mut BTreeMap<String, [f32; 2]>,
++) -> Result<(), String> {
++    let obj = v.as_object().ok_or("classicToolbars must be an object keyed by toolbar group id")?;
++    for (raw_id, value) in obj {
++        let id = raw_id.trim();
++        if !GROUPS.contains(&id) {
++            continue;
++        }
++        let (mode, pos) = match value {
++            serde_json::Value::String(s) => (s.trim().to_ascii_lowercase(), None),
++            serde_json::Value::Object(o) if value.is_null() => {
++                let _ = o;
++                ("docked".to_string(), None)
++            }
++            serde_json::Value::Object(o) => {
++                let state = o.get("state").or_else(|| o.get("mode")).and_then(|s| s.as_str()).ok_or_else(|| {
++                    format!("classicToolbars.{id} must have a state (docked, floating or hidden)")
++                })?;
++                let pos = match o.get("pos").or_else(|| o.get("position")) {
++                    Some(p) if !p.is_null() => Some(
++                        parse_pos(p).ok_or_else(|| format!("classicToolbars.{id}.pos must be [x, y] (finite numbers)"))?,
++                    ),
++                    _ => None,
++                };
++                (state.trim().to_ascii_lowercase(), pos)
++            }
++            serde_json::Value::Null => ("docked".to_string(), None),
++            _ => return Err(format!("classicToolbars.{id} must be docked, floating or hidden")),
++        };
++        match mode.as_str() {
++            "docked" => {
++                hidden.retain(|h| h != id);
++                floating.remove(id);
++            }
++            "hidden" => {
++                if !hidden.iter().any(|h| h == id) {
++                    hidden.push(id.to_string());
++                }
++                floating.remove(id);
++            }
++            "floating" => {
++                hidden.retain(|h| h != id);
++                floating.insert(id.to_string(), pos.unwrap_or(DEFAULT_FLOAT_POS));
++            }
++            _ => return Err(format!("classicToolbars.{id} must be docked, floating or hidden")),
++        }
++    }
++    *hidden = normalized_hidden(hidden);
++    *floating = normalized_floating(floating, hidden);
++    Ok(())
++}
++
++/// Where a group floats when it has no saved position (the menu asks for it without dragging).
++const DEFAULT_FLOAT_POS: [f32; 2] = [48.0, 144.0];
++
++/// The three per-group states in one object for `profile.json`/`options {}`.
++pub fn toolbars_json(hidden: &[String], floating: &BTreeMap<String, [f32; 2]>) -> serde_json::Value {
++    let hidden = normalized_hidden(hidden);
++    let floating = normalized_floating(floating, &hidden);
++    let mut map = serde_json::Map::new();
++    for id in GROUPS {
++        let value = match group_mode(&hidden, &floating, id) {
++            ToolbarMode::Hidden => serde_json::json!({ "state": "hidden" }),
++            ToolbarMode::Floating => serde_json::json!({ "state": "floating", "pos": floating.get(id) }),
++            ToolbarMode::Docked => serde_json::json!({ "state": "docked" }),
++        };
++        map.insert(id.to_string(), value);
++    }
++    serde_json::Value::Object(map)
++}
++
++/// Hide a docked or floating group. Its floating window closes and its place in `classicToolbarOrder`
++/// is kept for when it is shown again.
++pub fn hide_toolbar(app: &mut CadApp, id: &str) {
++    if !GROUPS.contains(&id) {
++        return;
++    }
++    app.ui.classic_floating_toolbars.remove(id);
++    if !app.ui.classic_hidden_toolbars.iter().any(|h| h == id) {
++        app.ui.classic_hidden_toolbars.push(id.to_string());
++    }
++    app.ui.classic_hidden_toolbars = normalized_hidden(&app.ui.classic_hidden_toolbars);
++}
++
++/// Hide a group if it is shown, else dock it back in the toolbar.
++pub fn toggle_toolbar(app: &mut CadApp, id: &str) {
++    if group_mode(&app.ui.classic_hidden_toolbars, &app.ui.classic_floating_toolbars, id) == ToolbarMode::Hidden {
++        dock_toolbar(app, id);
++    } else {
++        hide_toolbar(app, id);
++    }
++}
++
++/// Dock a hidden or floating group back into its saved place in the Classic toolbar.
++pub fn dock_toolbar(app: &mut CadApp, id: &str) {
++    if !GROUPS.contains(&id) {
++        return;
++    }
++    app.ui.classic_hidden_toolbars.retain(|h| h != id);
++    app.ui.classic_floating_toolbars.remove(id);
++}
++
++/// Float a group at `at` (the pointer place it was dropped, or a saved position).
++pub fn float_toolbar(app: &mut CadApp, id: &str, at: [f32; 2]) {
++    if !GROUPS.contains(&id) {
++        return;
++    }
++    app.ui.classic_hidden_toolbars.retain(|h| h != id);
++    app.ui.classic_floating_toolbars.insert(id.to_string(), at);
++    app.ui.classic_floating_toolbars = normalized_floating(&app.ui.classic_floating_toolbars, &app.ui.classic_hidden_toolbars);
++}
++
++/// Show every hidden group again, docked. Floating groups stay floating.
++pub fn show_all_toolbars(app: &mut CadApp) {
++    app.ui.classic_hidden_toolbars.clear();
++}
++
++/// Put every Classic toolbar group back in its default place, docked and shown.
++pub fn reset_toolbars(app: &mut CadApp) {
++    app.ui.classic_hidden_toolbars.clear();
++    app.ui.classic_floating_toolbars.clear();
++    app.ui.classic_toolbar_order = default_order();
 +}
 +
 +/// The Standard toolbar: file, edit, view, palettes and measure, as AutoCAD 2008 lists them.
@@ -506,13 +748,216 @@ index 0000000..493031a
 +    Some(resolved_order(&next))
 +}
 +
++/// Width of a floating group's content, before the screen clamps the window.
++fn floating_content_width(id: &str) -> f32 {
++    match id {
++        GROUP_PROPS => 312.0,
++        GROUP_LAYER_COMBO => LAYER_COMBO_W + 16.0,
++        _ => {
++            let n = group_tools(id).len() as f32;
++            (n * (ICON + ICON_GAP) - ICON_GAP).max(ICON)
++        }
++    }
++}
++
++/// The floating window width: its content width, kept inside the screen.
++fn floating_window_width(ctx: &egui::Context, id: &str) -> f32 {
++    let screen = ctx.content_rect();
++    floating_content_width(id).min((screen.width() - 24.0).max(180.0))
++}
++
++/// Keep a floating window's top-left corner on screen.
++fn clamp_float_pos(ctx: &egui::Context, id: &str, at: [f32; 2]) -> [f32; 2] {
++    let screen = ctx.content_rect();
++    let w = floating_window_width(ctx, id);
++    let x = at[0].clamp(screen.left(), (screen.right() - w).max(screen.left()));
++    let y = at[1].clamp(screen.top(), (screen.bottom() - 72.0).max(screen.top()));
++    [x, y]
++}
++
++/// The compact × at the right end of a docked group: closes (hides) that group.
++fn group_close_button(ui: &mut egui::Ui, id: &str, hidden: &mut Option<String>) {
++    let t = Tokens::get();
++    let (rect, resp) = ui.allocate_exact_size(vec2(GROUP_X_W, ROW_H), Sense::click());
++    let col = if resp.hovered() { t.accent } else { t.text_dim };
++    if resp.hovered() {
++        ui.painter().rect_filled(rect.shrink(2.0), 3.0, t.control_hover.gamma_multiply(0.5));
++    }
++    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(14.0), col);
++    let label = format!("{}: {}", crate::tl!("Hide Toolbar"), crate::i18n::t(group_label(id)));
++    icons::describe_control(ui, &resp, &label, None, false);
++    if resp.on_hover_text(label).clicked() {
++        *hidden = Some(id.to_string());
++    }
++}
++
++/// The small `+` toolbar menu at the right of the first row: a checklist of the six Classic
++/// toolbar groups (docked / floating / hidden) plus Show All and Reset Toolbar Layout.
++fn toolbar_menu(ui: &mut egui::Ui, rect: Rect, id: egui::Id, app: &mut CadApp) -> egui::Response {
++    let t = Tokens::get();
++    let resp = ui.interact(rect, id, Sense::click());
++    ui.painter().rect_filled(rect, 3.0, if resp.hovered() { t.tab_active } else { t.chrome });
++    ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
++    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "+", egui::FontId::proportional(18.0), t.text);
++    icons::describe_control(ui, &resp, "Toolbars", None, false);
++    let resp = resp.on_hover_text(crate::tl!("Show or hide Classic toolbars"));
++    egui::Popup::menu(&resp)
++        .width(218.0)
++        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
++        .show(|ui| {
++            for group in GROUPS {
++                let mode = group_mode(&app.ui.classic_hidden_toolbars, &app.ui.classic_floating_toolbars, group);
++                let mut visible = mode != ToolbarMode::Hidden;
++                let state = match mode {
++                    ToolbarMode::Docked => crate::tl!("Docked"),
++                    ToolbarMode::Floating => crate::tl!("Floating"),
++                    ToolbarMode::Hidden => crate::tl!("Hidden"),
++                };
++                let label = format!("{} ({})", crate::i18n::t(group_label(group)), state);
++                if ui.checkbox(&mut visible, label).changed() {
++                    if visible {
++                        dock_toolbar(app, group);
++                    } else {
++                        hide_toolbar(app, group);
++                    }
++                }
++            }
++            ui.separator();
++            if ui.button(crate::tl!("Show All")).clicked() {
++                show_all_toolbars(app);
++                ui.close();
++            }
++            if ui.button(crate::tl!("Reset Toolbar Layout")).clicked() {
++                reset_toolbars(app);
++                ui.close();
++            }
++        });
++    resp
++}
++
++/// Draw a group's content inside a floating window (same tools/controls as docked).
++fn floating_group_content(app: &mut CadApp, ui: &mut egui::Ui, id: &str, clicked: &mut Option<String>, controls_enabled: bool) {
++    let icon_group = matches!(id, GROUP_STANDARD | GROUP_DRAW | GROUP_MODIFY | GROUP_ANNOTATE);
++    if icon_group {
++        ui.horizontal(|ui| {
++            ui.spacing_mut().item_spacing = vec2(ICON_GAP, 0.0);
++            let _ = toolbar_group(app, ui, id, clicked, controls_enabled);
++        });
++    } else {
++        let _ = toolbar_group(app, ui, id, clicked, controls_enabled);
++    }
++}
++
++/// The floating Classic toolbar windows: one small window per group, with its name and × in the
++/// title bar and its icons/controls in a horizontal row. The window can be dragged by its title
++/// bar; dropping it over the Classic top toolbar docks it there again. Returns the group being
++/// dragged over the toolbar (for the highlight and hint).
++fn floating_toolbars(app: &mut CadApp, ui: &mut egui::Ui, clicked: &mut Option<String>, pointer: Option<egui::Pos2>) -> Option<String> {
++    let ids: Vec<String> = GROUPS
++        .iter()
++        .filter(|id| group_mode(&app.ui.classic_hidden_toolbars, &app.ui.classic_floating_toolbars, id) == ToolbarMode::Floating)
++        .map(|id| (*id).to_string())
++        .collect();
++    if ids.is_empty() {
++        return None;
++    }
++    let ctx = ui.ctx().clone();
++    let screen = ctx.content_rect();
++    let mut redocking: Option<String> = None;
++    for id in ids {
++        let Some(saved) = app.ui.classic_floating_toolbars.get(&id).copied() else { continue };
++        let pos = clamp_float_pos(&ctx, &id, saved);
++        let width = floating_window_width(&ctx, &id);
++        let wid = egui::Id::unique(("cc_classic_float", id.as_str()));
++        let title = crate::i18n::t(group_label(&id)).to_string();
++        let mut open = true;
++        let shown = egui::Window::new(title)
++            .id(wid)
++            .open(&mut open)
++            .title_bar(true)
++            .collapsible(false)
++            .resizable(false)
++            .movable(true)
++            .drag_area(egui::WindowDrag::TitleBar)
++            .default_pos(egui::pos2(pos[0], pos[1]))
++            .default_width(width)
++            .max_width(width)
++            .show(&ctx, |ui| {
++                egui::ScrollArea::horizontal()
++                    .id_salt(("cc_classic_float_scroll", id.as_str()))
++                    .auto_shrink([false, false])
++                    .show(ui, |ui| {
++                        ui.set_min_width(width);
++                        floating_group_content(app, ui, &id, clicked, true);
++                    });
++            });
++        if !open {
++            hide_toolbar(app, &id);
++            continue;
++        }
++        if let Some(inner) = shown {
++            let p = inner.response.rect.min;
++            if let Some(slot) = app.ui.classic_floating_toolbars.get_mut(&id) {
++                let clamped = clamp_float_pos(&ctx, &id, [p.x, p.y]);
++                *slot = clamped;
++            }
++        }
++        let title_resp = ctx.read_response(wid.with("__title_click"));
++        let dragging = title_resp.as_ref().is_some_and(|r| r.dragged());
++        let stopped = title_resp.as_ref().is_some_and(|r| r.drag_stopped());
++        let over_toolbar = pointer.is_some_and(|p| app.ui.classic_rect.is_some_and(|r| r.contains(p)));
++        if stopped && over_toolbar {
++            dock_toolbar(app, &id);
++            continue;
++        }
++        if dragging && over_toolbar {
++            redocking = Some(id.clone());
++        }
++    }
++    if let Some(id) = &redocking {
++        let t = Tokens::get();
++        if let Some(r) = app.ui.classic_rect {
++            let fp = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("cc_classic_redock_drag")));
++            fp.rect_stroke(r.shrink(1.0), 2.0, Stroke::new(2.5, t.accent), egui::StrokeKind::Outside);
++            fp.text(
++                egui::pos2(r.center().x, r.bottom() - 9.0),
++                egui::Align2::CENTER_CENTER,
++                crate::tl!("Drop here to dock it in the Classic toolbar"),
++                egui::FontId::proportional(12.0),
++                t.accent,
++            );
++            // Keep the hint visible on the dark canvas outside a very slim toolbar too.
++            if let Some(p) = pointer {
++                fp.text(
++                    egui::pos2((p.x + 12.0).min(screen.right() - 120.0), p.y + 14.0),
++                    egui::Align2::LEFT_CENTER,
++                    crate::tl!("Drop here to dock the toolbar"),
++                    egui::FontId::proportional(12.0),
++                    t.accent,
++                );
++            }
++            let _ = id;
++            ctx.request_repaint();
++        }
++    }
++    redocking
++}
++
 +/// Draw the Classic style's two icon toolbar rows as a top panel under the menu bar, with the
-+/// band of palettes docked in the toolbars under them.
++/// band of palettes docked in the toolbars under them, and the Classic groups' floating windows.
 +pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
 +    let t = Tokens::get();
 +    let order = resolved_order(&app.ui.classic_toolbar_order);
++    let hidden = normalized_hidden(&app.ui.classic_hidden_toolbars);
++    let floating_map = normalized_floating(&app.ui.classic_floating_toolbars, &hidden);
++    let docked = |id: &str| group_mode(&hidden, &floating_map, id) == ToolbarMode::Docked;
++    let row1_groups: Vec<String> = order.row1.iter().filter(|id| docked(id)).cloned().collect();
++    let row2_groups: Vec<String> = order.row2.iter().filter(|id| docked(id)).cloned().collect();
++    let show_row2 = !row2_groups.is_empty();
++    let rows_h = rows_height(show_row2);
 +    let drag_active = app.classic_drag.active();
 +    let mut clicked: Option<String> = None;
++    let mut hidden_clicked: Option<String> = None;
 +    let mut to_ribbon = false;
 +    // The movable groups' rects this pass: (group id, row, rect).
 +    let mut group_rects: Vec<(String, usize, Rect)> = Vec::new();
@@ -520,8 +965,8 @@ index 0000000..493031a
 +    let mut row2_band = Rect::NOTHING;
 +    // The palettes docked in the Classic toolbars: their slim, content-fit panels in a band under
 +    // the two rows, in the Ribbon's panel order.
-+    let docked: Vec<Panel> = app.ui.ribbon_docked_panels.iter().filter_map(|id| ribbon::dockable_panel(id)).collect();
-+    let docked_order = docked_order(&app.ui.ribbon_panel_order, &docked);
++    let docked_panels: Vec<Panel> = app.ui.ribbon_docked_panels.iter().filter_map(|id| ribbon::dockable_panel(id)).collect();
++    let docked_order = docked_order(&app.ui.ribbon_panel_order, &docked_panels);
 +    let dock_h = if docked_order.is_empty() { 0.0 } else { ribbon::classic_docked_height(&docked_order) + DOCK_PAD * 2.0 };
 +    let mut dock_rects: Vec<(String, Rect)> = Vec::new();
 +    let mut undock: Option<Panel> = None;
@@ -532,14 +977,15 @@ index 0000000..493031a
 +        ScrollSource::default()
 +    };
 +    egui::Panel::top("cc_classic_toolbars")
-+        .exact_size(total_height() + dock_h)
++        .exact_size(rows_h + dock_h)
 +        .resizable(false)
 +        .frame(egui::Frame::NONE.fill(t.chrome))
 +        .show(ui, |ui| {
 +            let r = ui.max_rect();
-+            // Where a dragged palette window is dropped to dock into the Classic toolbars.
++            // Where a dragged palette window or a floating toolbar group is dropped to dock.
 +            app.ui.classic_rect = Some(r);
-+            // First row: the groups in row 1, scrolled left of the Ribbon switch.
++            // First row: the docked groups in row 1, scrolled left of the fixed controls; even with
++            // no groups this row stays as the minimum bar carrying Ribbon and the toolbar menu.
 +            let row1 = Rect::from_min_size(pos2(r.left(), r.top() + 1.0), vec2((r.width() - SWITCH_W).max(0.0), ROW_H));
 +            row1_band = row1;
 +            ui.scope_builder(egui::UiBuilder::new().max_rect(row1), |ui| {
@@ -550,53 +996,64 @@ index 0000000..493031a
 +                    .show(ui, |ui| {
 +                        ui.horizontal(|ui| {
 +                            ui.spacing_mut().item_spacing = vec2(ICON_GAP, 0.0);
-+                            for (i, id) in order.row1.iter().enumerate() {
++                            for (i, id) in row1_groups.iter().enumerate() {
 +                                if let Some(rect) = toolbar_group(app, ui, id, &mut clicked, !drag_active) {
 +                                    group_rects.push((id.clone(), 0, rect));
 +                                }
-+                                if i + 1 < order.row1.len() {
++                                group_close_button(ui, id, &mut hidden_clicked);
++                                if i + 1 < row1_groups.len() {
 +                                    separator(ui);
 +                                }
 +                            }
 +                        });
 +                    });
 +            });
-+            // The Ribbon switch at the right of the first row: the one fixed control.
-+            let sr = Rect::from_min_size(pos2(r.right() - SWITCH_W + 2.0, r.top() + 1.0), vec2(SWITCH_W - 4.0, ROW_H));
-+            let resp = ui.interact(sr, ui.scope_id().with("classic_to_ribbon"), Sense::click());
-+            ui.painter().rect_filled(sr, 3.0, if resp.hovered() { t.tab_active } else { t.chrome });
-+            ui.painter().rect_stroke(sr, 3.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-+            ui.painter()
-+                .text(sr.center(), egui::Align2::CENTER_CENTER, crate::i18n::t("Ribbon"), egui::FontId::proportional(SWITCH_FONT), t.text);
++            // Fixed controls at the right of the first row: Ribbon switch and the `+` toolbar menu.
++            let ribbon_rect = Rect::from_min_size(pos2(r.right() - SWITCH_W + 2.0, r.top() + 1.0), vec2(RIBBON_W, ROW_H));
++            let resp = ui.interact(ribbon_rect, ui.scope_id().with("classic_to_ribbon"), Sense::click());
++            ui.painter().rect_filled(ribbon_rect, 3.0, if resp.hovered() { t.tab_active } else { t.chrome });
++            ui.painter().rect_stroke(ribbon_rect, 3.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
++            ui.painter().text(
++                ribbon_rect.center(),
++                egui::Align2::CENTER_CENTER,
++                crate::i18n::t("Ribbon"),
++                egui::FontId::proportional(SWITCH_FONT),
++                t.text,
++            );
 +            icons::describe_control(ui, &resp, "Ribbon Style", None, false);
 +            if resp.on_hover_text(crate::tl!("Ribbon Style")).clicked() {
 +                to_ribbon = true;
 +            }
-+            // Second row: the groups in row 2.
-+            let row2 = Rect::from_min_size(pos2(r.left(), r.top() + 1.0 + ROW_H + ROW_GAP), vec2(r.width(), ROW_H));
-+            row2_band = row2;
-+            ui.scope_builder(egui::UiBuilder::new().max_rect(row2), |ui| {
-+                egui::ScrollArea::horizontal()
-+                    .id_salt("classic_row2")
-+                    .scroll_source(scroll_source)
-+                    .auto_shrink([false, false])
-+                    .show(ui, |ui| {
-+                        ui.horizontal(|ui| {
-+                            ui.spacing_mut().item_spacing = vec2(ICON_GAP, 0.0);
-+                            for (i, id) in order.row2.iter().enumerate() {
-+                                if let Some(rect) = toolbar_group(app, ui, id, &mut clicked, !drag_active) {
-+                                    group_rects.push((id.clone(), 1, rect));
++            let menu_rect = Rect::from_min_size(pos2(ribbon_rect.right() + 2.0, r.top() + 1.0), vec2(TOOLBAR_MENU_W, ROW_H));
++            let _ = toolbar_menu(ui, menu_rect, ui.scope_id().with("classic_toolbar_menu"), app);
++            // Second row: the groups in row 2; when none is docked the row folds away.
++            if show_row2 {
++                let row2 = Rect::from_min_size(pos2(r.left(), r.top() + 1.0 + ROW_H + ROW_GAP), vec2(r.width(), ROW_H));
++                row2_band = row2;
++                ui.scope_builder(egui::UiBuilder::new().max_rect(row2), |ui| {
++                    egui::ScrollArea::horizontal()
++                        .id_salt("classic_row2")
++                        .scroll_source(scroll_source)
++                        .auto_shrink([false, false])
++                        .show(ui, |ui| {
++                            ui.horizontal(|ui| {
++                                ui.spacing_mut().item_spacing = vec2(ICON_GAP, 0.0);
++                                for (i, id) in row2_groups.iter().enumerate() {
++                                    if let Some(rect) = toolbar_group(app, ui, id, &mut clicked, !drag_active) {
++                                        group_rects.push((id.clone(), 1, rect));
++                                    }
++                                    group_close_button(ui, id, &mut hidden_clicked);
++                                    if i + 1 < row2_groups.len() {
++                                        separator(ui);
++                                    }
 +                                }
-+                                if i + 1 < order.row2.len() {
-+                                    separator(ui);
-+                                }
-+                            }
++                            });
 +                        });
-+                    });
-+            });
++                });
++            }
 +            // The palettes docked in the Classic toolbars: one compact panel each under the rows.
 +            if !docked_order.is_empty() {
-+                let band = Rect::from_min_size(pos2(r.left(), r.top() + total_height()), vec2(r.width(), dock_h));
++                let band = Rect::from_min_size(pos2(r.left(), r.top() + rows_h), vec2(r.width(), dock_h));
 +                ui.scope_builder(egui::UiBuilder::new().max_rect(band), |ui| {
 +                    egui::ScrollArea::horizontal()
 +                        .id_salt("classic_docked")
@@ -628,9 +1085,12 @@ index 0000000..493031a
 +        });
 +
 +    // A click while a group is being carried (or released after the long press) belongs to the
-+    // drag, not to the icon's command.
++    // drag, not to the icon's command. A × hides its group after the rows are laid out.
 +    if drag_active {
 +        clicked = None;
++    }
++    if let Some(id) = hidden_clicked {
++        hide_toolbar(app, &id);
 +    }
 +
 +    // Long-press group drag: the pointer is read after the rows are laid out, so the press can be
@@ -709,9 +1169,29 @@ index 0000000..493031a
 +                }
 +                app.classic_drag.active = None;
 +            }
-+        } else if released || !down {
-+            // Released over empty space or the fixed Ribbon switch: the order stays as it was.
-+            app.classic_drag.active = None;
++        } else {
++            let outside_toolbar = pointer.is_some_and(|ptr| app.ui.classic_rect.is_some_and(|r| !r.contains(ptr)));
++            if outside_toolbar && let Some(ptr) = pointer {
++                let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("cc_classic_drag")));
++                p.text(
++                    pos2(ptr.x + 12.0, ptr.y + 14.0),
++                    egui::Align2::LEFT_CENTER,
++                    crate::tl!("Drop here to float the toolbar"),
++                    egui::FontId::proportional(12.0),
++                    t.accent,
++                );
++            }
++            if released {
++                // Released outside the Classic top toolbar: float the group as its own window.
++                if outside_toolbar && let Some(ptr) = pointer {
++                    let at = clamp_float_pos(ui.ctx(), &id, [ptr.x - 24.0, ptr.y - 12.0]);
++                    float_toolbar(app, &id, at);
++                }
++                app.classic_drag.active = None;
++            } else if !down {
++                // Released over the fixed controls or the docked-palette band: the order stays.
++                app.classic_drag.active = None;
++            }
 +        }
 +        ui.ctx().request_repaint();
 +    } else if down {
@@ -746,7 +1226,7 @@ index 0000000..493031a
 +    if let Some((id, at)) = reorder {
 +        if let Some(next_docked) = ribbon::reordered_panels(&docked_order, &id, at) {
 +            if !app.ui.ribbon_panel_order.is_empty() {
-+                let full = ribbon::resolved_panel_order(&app.ui.ribbon_panel_order, &docked);
++                let full = ribbon::resolved_panel_order(&app.ui.ribbon_panel_order, &docked_panels);
 +                let mut next = next_docked.iter();
 +                app.ui.ribbon_panel_order = full
 +                    .into_iter()
@@ -769,6 +1249,12 @@ index 0000000..493031a
 +        if let Some(panel) = ribbon::dockable_panel(&id) {
 +            ribbon::float_palette(app, ui.ctx(), panel, Some(ptr));
 +        }
++    }
++
++    // The floating group windows sit above the drawing; hidden in the Ribbon style because
++    // classic::show is not called then, and restored here when Classic comes back.
++    if !to_ribbon && !app.ui.show_ribbon {
++        let _ = floating_toolbars(app, ui, &mut clicked, pointer);
 +    }
 +
 +    if to_ribbon {
@@ -999,6 +1485,114 @@ index 0000000..493031a
 +        let both: Vec<String> = ["layers", "properties"].map(String::from).to_vec();
 +        assert_eq!(ribbon::classic_docked_height(&both), ribbon::classic_panel_height(Panel::Properties));
 +    }
++
++    #[test]
++    fn classic_toolbar_states_parse_and_collapse_the_empty_row() {
++        // Default: all six docked, both rows shown (68 dp).
++        assert!(normalized_hidden(&[]).is_empty());
++        assert!(normalized_floating(&BTreeMap::new(), &[]).is_empty());
++        assert!(rows_height(true) > rows_height(false));
++        assert_eq!(rows_height(false), ROW_H + 2.0, "an empty second row folds away");
++        // Hidden and floating ids: unknown/repeated dropped, groups order kept, floating omits hidden.
++        let hidden = parse_hidden(&serde_json::json!(["annotate", "nope", "annotate", "draw"])).unwrap();
++        assert_eq!(hidden, ["draw", "annotate"]);
++        let floating = parse_floating(&serde_json::json!({
++            "standard": [10, 20], "props": [30.5, 40], "draw": [50, 60], "nope": [1, 2], "modify": null
++        }))
++        .unwrap();
++        assert_eq!(floating.get("standard"), Some(&[10.0, 20.0]));
++        assert_eq!(floating.get("props"), Some(&[30.5, 40.0]));
++        assert_eq!(floating.get("draw"), Some(&[50.0, 60.0]));
++        assert!(!floating.contains_key("nope") && !floating.contains_key("modify"));
++        let clean = normalized_floating(&floating, &hidden);
++        assert!(!clean.contains_key("draw"), "a hidden group is not floating");
++        assert!(parse_hidden(&serde_json::json!("draw")).is_err());
++        assert!(parse_floating(&serde_json::json!({"draw": [1]})).is_err());
++        // Combined form accepts strings and objects and patches only the named groups.
++        let mut h = vec!["modify".to_string()];
++        let mut f = BTreeMap::new();
++        parse_combined(
++            &serde_json::json!({
++                "standard": "floating",
++                "props": {"state": "docked"},
++                "layerCombo": "hidden",
++                "draw": {"state": "floating", "pos": [120, 240]}
++            }),
++            &mut h,
++            &mut f,
++        )
++        .unwrap();
++        assert_eq!(h, ["layerCombo", "modify"], "normalized in toolbar group order");
++        assert_eq!(f.get("draw"), Some(&[120.0, 240.0]));
++        assert!(f.contains_key("standard") && !f.contains_key("props"));
++        assert!(parse_combined(&serde_json::json!({"draw": "warp"}), &mut h, &mut f).is_err());
++        // The JSON form reports docked, floating (with pos) and hidden for every group.
++        let state = toolbars_json(&h, &f);
++        assert_eq!(state["standard"]["state"], "floating");
++        assert_eq!(state["layerCombo"]["state"], "hidden");
++        assert_eq!(state["annotate"]["state"], "docked");
++        assert_eq!(state["draw"]["pos"], serde_json::json!([120.0, 240.0]));
++    }
++
++    #[test]
++    fn classic_toolbar_hide_float_dock_survive_profile_restart_and_options() {
++        let mut app = CadApp::new(cadcraft_engine::Session::default(), crate::Services::default());
++        hide_toolbar(&mut app, "annotate");
++        assert_eq!(group_mode(&app.ui.classic_hidden_toolbars, &app.ui.classic_floating_toolbars, "annotate"), ToolbarMode::Hidden);
++        float_toolbar(&mut app, "draw", [112.0, 244.0]);
++        assert_eq!(
++            group_mode(&app.ui.classic_hidden_toolbars, &app.ui.classic_floating_toolbars, "draw"),
++            ToolbarMode::Floating
++        );
++        // A group is either floating or hidden: hiding a floating group removes its window.
++        hide_toolbar(&mut app, "draw");
++        assert!(!app.ui.classic_floating_toolbars.contains_key("draw"));
++        dock_toolbar(&mut app, "draw");
++        assert_eq!(group_mode(&app.ui.classic_hidden_toolbars, &app.ui.classic_floating_toolbars, "draw"), ToolbarMode::Docked);
++        // Saved in profile.json and restored after a restart (Classic style included).
++        app.run("ui.style.classic", serde_json::Value::Null).unwrap();
++        let saved: serde_json::Value = serde_json::from_str(&app.profile_json()).unwrap();
++        assert_eq!(saved["classicHiddenToolbars"], serde_json::json!(["annotate"]));
++        let mut restarted = CadApp::new(cadcraft_engine::Session::default(), crate::Services::default());
++        restarted.load_profile(&app.profile_json());
++        assert!(restarted.ui.classic_hidden_toolbars.contains(&"annotate".to_string()));
++        assert!(!restarted.ui.show_ribbon, "the Classic style survived too");
++        // Floating survives style switches and restarts.
++        float_toolbar(&mut app, "modify", [50.0, 90.0]);
++        let saved = app.profile_json();
++        restarted.load_profile(&saved);
++        assert_eq!(restarted.ui.classic_floating_toolbars.get("modify"), Some(&[50.0, 90.0]));
++        restarted.run("ui.style.ribbon", serde_json::Value::Null).unwrap();
++        restarted.run("ui.style.classic", serde_json::Value::Null).unwrap();
++        assert_eq!(restarted.ui.classic_floating_toolbars.get("modify"), Some(&[50.0, 90.0]));
++        // options {} reports and sets the states; reset puts all six back docked.
++        let r = restarted.run("options", serde_json::json!({})).unwrap();
++        assert_eq!(r["classicHiddenToolbars"], serde_json::json!(["annotate"]));
++        assert_eq!(r["classicFloatingToolbars"]["modify"], serde_json::json!([50.0, 90.0]));
++        assert_eq!(r["classicToolbars"]["modify"]["state"], "floating");
++        let r = restarted.run("options", serde_json::json!({"classicToolbars": {"modify": "docked", "props": {"state": "hidden"}}})).unwrap();
++        assert_eq!(r["classicToolbars"]["props"]["state"], "hidden");
++        assert_eq!(r["classicToolbars"]["modify"]["state"], "docked");
++        let r = restarted.run("options", serde_json::json!({"classicHiddenToolbars": ["draw"], "classicFloatingToolbars": {"standard": [3, 4], "draw": [5, 6]}})).unwrap();
++        assert_eq!(r["classicHiddenToolbars"], serde_json::json!(["draw"]));
++        assert_eq!(r["classicFloatingToolbars"], serde_json::json!({"standard": [3.0, 4.0]}), "a hidden group is not floating");
++        // Menu commands toggle a group, show all hidden groups, and reset the layout.
++        restarted.run("ui.classic.toolbar.draw", serde_json::Value::Null).unwrap();
++        assert!(restarted.ui.classic_hidden_toolbars.is_empty());
++        restarted.run("ui.classic.toolbar.standard", serde_json::json!({"on": false})).unwrap();
++        assert!(restarted.ui.classic_hidden_toolbars.contains(&"standard".to_string()));
++        restarted.run("ui.classic.toolbar.showall", serde_json::Value::Null).unwrap();
++        assert!(restarted.ui.classic_hidden_toolbars.is_empty());
++        restarted.run("ui.classic.toolbar.reset", serde_json::Value::Null).unwrap();
++        assert!(restarted.ui.classic_hidden_toolbars.is_empty() && restarted.ui.classic_floating_toolbars.is_empty());
++        assert_eq!(restarted.ui.classic_toolbar_order, default_order());
++        // An old profile without any new fields opens all six docked in their default places.
++        let mut old = CadApp::new(cadcraft_engine::Session::default(), crate::Services::default());
++        old.load_profile(&serde_json::json!({"version": 1, "showRibbon": false, "classicToolbarOrder": default_order()}).to_string());
++        assert!(old.ui.classic_hidden_toolbars.is_empty() && old.ui.classic_floating_toolbars.is_empty());
++        assert_eq!(resolved_order(&old.ui.classic_toolbar_order), default_order());
++    }
++
 +}
 diff --git a/crates/ui-egui/src/context_menu.rs b/crates/ui-egui/src/context_menu.rs
 index d0a09d3..14e7727 100644
@@ -1923,7 +2517,7 @@ index ca83a29..367d811 100644
  	Unload	Scarica
  	Unloaded	Scaricato
 diff --git a/crates/ui-egui/src/i18n/ko.tsv b/crates/ui-egui/src/i18n/ko.tsv
-index 2c3b99a..a82a4c1 100644
+index 2c3b99a..16dd610 100644
 --- a/crates/ui-egui/src/i18n/ko.tsv
 +++ b/crates/ui-egui/src/i18n/ko.tsv
 @@ -3,6 +3,7 @@
@@ -1942,7 +2536,7 @@ index 2c3b99a..a82a4c1 100644
  	Saved Path	저장된 경로
  	Unload	언로드
  	Unloaded	언로드됨
-@@ -1292,3 +1294,15 @@ menu	Modify	수정
+@@ -1292,3 +1294,43 @@ menu	Modify	수정
  
  # ArtCraft feature naming
  	Additional Tools	추가 도구
@@ -1958,6 +2552,34 @@ index 2c3b99a..a82a4c1 100644
 +	Float Palette	창으로 분리
 +	Drag to reorder · × floats the palette	끌어서 순서 이동 · ×를 누르면 창으로 분리
 +	Drag to reorder	끌어서 순서 이동
++
++# Classic toolbar hide/float/menu, Android file access and Startup Suite
++	Hide Toolbar	도구 막대 숨기기
++	Toolbars	도구 막대
++	Show or hide Classic toolbars	클래식 도구 막대 표시/숨기기
++	Docked	도킹됨
++	Floating	창으로 분리됨
++	Hidden	숨김
++	Reset Toolbar Layout	도구 막대 배치 초기화
++	Drop here to float the toolbar	여기에 놓아 도구 막대를 창으로 분리
++	Drop here to dock the toolbar	여기에 놓아 도구 막대를 다시 도킹
++	Current Layer	현재 도면층
++	Annotation	주석
++	All files access	모든 파일 접근
++	Allowed	허용됨
++	Not allowed	허용 안 됨
++	Open Settings	설정 열기
++	Allow	허용하기
++	Reload Fonts	폰트 다시 불러오기
++	Startup Suite (Auto-load LISP)	자동 로드 리습 (시작하기 세트)
++	LISP files in this list load automatically into every new or opened drawing.	이 목록의 리습(.lsp) 파일은 새 도면이나 연 도면에 자동으로 로드됩니다.
++	No startup LISP files yet.	등록된 자동 로드 리습이 아직 없습니다.
++	Reload Now	지금 다시 로드
++	Removed from Startup Suite	시작하기 세트에서 제거됨
++	Added to Startup Suite	시작하기 세트에 추가됨
++	Allow CADCraft to read fonts you copied to shared folders such as Download/CADCraft/fonts. When it is already allowed, the button reloads the user fonts at once.	모든 파일 접근을 허용하면 Download/CADCraft/fonts 같은 공유 폴더에 복사한 폰트를 읽을 수 있습니다. 이미 허용된 상태면 버튼을 눌러 사용자 폰트를 바로 다시 불러옵니다.
++	Classic Toolbars	클래식 도구 막대
++	Show All Toolbars	모든 도구 막대 표시
 diff --git a/crates/ui-egui/src/i18n/pt_br.tsv b/crates/ui-egui/src/i18n/pt_br.tsv
 index 6e38cc8..b245b8e 100644
 --- a/crates/ui-egui/src/i18n/pt_br.tsv
@@ -2107,7 +2729,7 @@ index 2922934..b9ce136 100644
  	Display plot styles	显示打印样式
  	No plot style tables.	没有打印样式表。
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index d3e5b24..79866b7 100644
+index d3e5b24..5b5eac4 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
 @@ -28,6 +28,7 @@ pub mod bedit;
@@ -2126,7 +2748,7 @@ index d3e5b24..79866b7 100644
  pub mod save_changed;
  pub mod save_loss;
  pub mod shortcut_menus;
-@@ -112,6 +114,39 @@ pub struct UiState {
+@@ -112,6 +114,44 @@ pub struct UiState {
  
      pub interface_language: i18n::Preference,
      pub show_toolsets: bool,
@@ -2159,6 +2781,11 @@ index d3e5b24..79866b7 100644
 +    /// The Classic style's movable toolbar groups in its two rows (see [`classic::ToolbarOrder`]),
 +    /// saved in `profile.json` as `classicToolbarOrder`.
 +    pub classic_toolbar_order: classic::ToolbarOrder,
++    /// Classic toolbar groups closed (hidden) with × or the toolbar menu (`classicHiddenToolbars`).
++    pub classic_hidden_toolbars: Vec<String>,
++    /// Classic toolbar groups floated out of the top bar as their own small windows, by group id
++    /// to `[x, y]` top-left (`classicFloatingToolbars`).
++    pub classic_floating_toolbars: std::collections::BTreeMap<String, [f32; 2]>,
 +    /// The dock column the Properties palette opened on (`propertiesDockSide` in profile.json):
 +    /// `left` or `right` (the default). Dragging Properties to the other side records it, and a
 +    /// restart, a style switch or reopening the palette puts it back on that side.
@@ -2166,7 +2793,17 @@ index d3e5b24..79866b7 100644
      pub show_palettes: bool,
      pub show_toolbar: bool,
      pub show_file_tabs: bool,
-@@ -214,6 +249,14 @@ impl Default for UiState {
+@@ -155,6 +195,9 @@ pub struct UiState {
+     pub last_lisp_dir: Option<String>,
+     /// The folder the Command Aliases dialog last imported a `.pgp` file from.
+     pub last_pgp_dir: Option<String>,
++    /// AutoLISP files loaded automatically into every drawing (AutoCAD's Startup Suite),
++    /// saved in `profile.json` as `startupLisps`: `.lsp` paths, in load order.
++    pub startup_lisps: Vec<String>,
+     /// Options ▸ Display ▸ Use system title bar: where the desktop leaves the window frame to the app (GNOME on
+     /// Wayland), keep the desktop's frame instead of the framework's title bar ([`title_bar`]). Kept in the desktop
+     /// workspace file, which is read before the window opens.
+@@ -214,6 +257,16 @@ impl Default for UiState {
  
              interface_language: i18n::Preference::default(),
              show_toolsets: true,
@@ -2177,28 +2814,61 @@ index d3e5b24..79866b7 100644
 +            classic_rect: None,
 +            open_palettes: Vec::new(),
 +            classic_toolbar_order: classic::ToolbarOrder::default(),
++            classic_hidden_toolbars: Vec::new(),
++            classic_floating_toolbars: std::collections::BTreeMap::new(),
 +            properties_dock_side: docking::PaletteSide::default(),
              show_palettes: true,
              show_toolbar: true,
              show_file_tabs: true,
-@@ -372,6 +415,8 @@ pub struct CadApp {
+@@ -239,6 +292,7 @@ impl Default for UiState {
+             hatch_patterns: Default::default(),
+             last_lisp_dir: None,
+             last_pgp_dir: None,
++            startup_lisps: Vec::new(),
+             system_title_bar: false,
+         }
+     }
+@@ -271,6 +325,18 @@ pub struct Services {
+     /// macOS every quit ends the process inside AppKit's terminate, after `on_exit`, so code
+     /// after `eframe::run_native` never runs there (the Nightly session record is finished here).
+     pub at_exit: Option<AtExitFn>,
++    /// Android "All files access" status and actions, shown in Options ▸ Open and Save. `None`
++    /// on desktop, the web and tests, so the section is not offered there.
++    pub all_files_access: Option<AllFilesAccess>,
++}
++
++/// Host callbacks for Android's "All files access" permission (Android 11+): whether it is
++/// granted, ask for it (or reload the user fonts when it already is), and reload the user font
++/// folders on demand.
++pub struct AllFilesAccess {
++    pub is_granted: Box<dyn Fn() -> bool>,
++    pub request: Box<dyn Fn()>,
++    pub reload_fonts: Box<dyn Fn()>,
+ }
+ 
+ /// Runs once when the app leaves ([`Services::at_exit`]).
+@@ -372,6 +438,11 @@ pub struct CadApp {
      restore_modifiers: Option<egui::Modifiers>,
      /// The panel arrangement the dock shows and the panels' specs ([`docking::LiveDock`]).
      pub(crate) dock: docking::LiveDock,
 +    /// The Classic toolbar's long-press group drag in progress ([`classic::DragState`]).
 +    pub(crate) classic_drag: classic::DragState,
++    /// Startup Suite `.lsp` paths already tried for each drawing uid (loaded or failed), so
++    /// each drawing loads them once and a failed file is not retried every frame. Not saved.
++    startup_lisp_loaded: std::collections::HashMap<u64, Vec<String>>,
      /// Who CADCraft is to the framework's dock and dialogs ([`framework`]).
      framework_host: std::sync::Arc<craft_host::Host>,
      /// The framework dialogs CADCraft keeps open (the update dialogs), run after its own UI.
-@@ -488,6 +533,7 @@ impl CadApp {
+@@ -488,6 +559,8 @@ impl CadApp {
              fired_edits: Vec::new(),
              restore_modifiers: None,
              dock: docking::LiveDock::default(),
 +            classic_drag: classic::DragState::default(),
++            startup_lisp_loaded: std::collections::HashMap::new(),
              framework_host: framework::host(),
              framework_dialogs: craft_ui::dialog::DialogHost::default(),
              synthetic_injected: false,
-@@ -809,6 +855,47 @@ impl CadApp {
+@@ -809,6 +882,47 @@ impl CadApp {
          self.session.bars_shown = cadcraft_engine::cmd::interface::InterfaceBars { menubar: self.ui.in_window_menu, toolbar: self.ui.show_toolbar };
      }
  
@@ -2246,7 +2916,115 @@ index d3e5b24..79866b7 100644
      /// The theme the interface shows now (the choice resolved against the OS appearance).
      pub fn shown_theme(&self) -> egui::Theme {
          self.shown_theme.unwrap_or_else(|| self.ui.theme.resolve(None))
-@@ -1379,7 +1466,9 @@ impl CadApp {
+@@ -1045,6 +1159,98 @@ impl CadApp {
+         }
+     }
+ 
++    /// Load the Startup Suite `.lsp` files into the active drawing, in order, once per drawing.
++    /// A file that is missing or fails is reported on one line and the rest still load; while a
++    /// routine is waiting for input the remaining files wait for it and are tried next tick.
++    pub(crate) fn load_startup_lisps(&mut self) {
++        self.startup_lisp_loaded.retain(|uid, _| self.session.docs.iter().any(|d| d.uid == *uid));
++        let Ok(st) = self.session.state() else { return };
++        let uid = st.uid;
++        let list = normalize_startup_lisps(&self.ui.startup_lisps);
++        if list.is_empty() {
++            return;
++        }
++        let mut tried = self.startup_lisp_loaded.get(&uid).cloned().unwrap_or_default();
++        for path in list {
++            if tried.iter().any(|p| p == &path) {
++                continue;
++            }
++            if self.session.lisp_busy() {
++                break;
++            }
++            let _ = self.load_startup_lisp_file(&path);
++            tried.push(path);
++            if self.session.lisp_busy() {
++                break;
++            }
++        }
++        self.startup_lisp_loaded.insert(uid, tried);
++    }
++
++    /// Load one Startup Suite file and leave a one-line command-line record.
++    fn load_startup_lisp_file(&mut self, path: &str) -> Result<(), String> {
++        let shown = startup_lisp_name(path);
++        if !is_lisp_file(path) {
++            let error = "not an AutoLISP file (.lsp)".to_string();
++            self.session.echo(format!("Startup LISP failed: {shown}: {error}"));
++            return Err(error);
++        }
++        let Some(text) = cadcraft_engine::lisp::builtins::read_text_file(path) else {
++            let error = "can't read the file".to_string();
++            self.session.echo(format!("Startup LISP failed: {shown}: {error}"));
++            return Err(error);
++        };
++        match self.session.lisp_load(path, &text, false) {
++            Ok(Some(Err(error))) => {
++                self.session.echo(format!("Startup LISP failed: {shown}: {error}"));
++                Err(error)
++            }
++            Ok(_) => {
++                self.session.echo(format!("Startup LISP loaded: {shown}"));
++                Ok(())
++            }
++            Err(error) => {
++                let text = error.to_string();
++                self.session.echo(format!("Startup LISP failed: {shown}: {text}"));
++                Err(text)
++            }
++        }
++    }
++
++    /// Add a picked `.lsp` file to the Startup Suite: copy it into the app's persistent
++    /// `startup_lisps` folder (Android SAF pickers return a staged temporary path), save its
++    /// path in `startupLisps`, and load it into the active drawing at once.
++    pub(crate) fn add_startup_lisp_file(&mut self, path: &str) -> Result<String, String> {
++        let stored = persist_startup_lisp(path)?;
++        if !self.ui.startup_lisps.iter().any(|p| p == &stored) {
++            self.ui.startup_lisps.push(stored.clone());
++        }
++        self.ui.startup_lisps = normalize_startup_lisps(&self.ui.startup_lisps);
++        if let Ok(st) = self.session.state() {
++            let uid = st.uid;
++            let loaded = self.load_startup_lisp_file(&stored);
++            let tried = self.startup_lisp_loaded.entry(uid).or_default();
++            if !tried.iter().any(|p| p == &stored) {
++                tried.push(stored.clone());
++            }
++            loaded?;
++        }
++        Ok(stored)
++    }
++
++    /// Remove one path from the Startup Suite (functions it already defined stay loaded).
++    pub(crate) fn remove_startup_lisp(&mut self, path: &str) {
++        self.ui.startup_lisps.retain(|p| p != path);
++    }
++
++    /// "Reload Now": load every Startup Suite file into the active drawing again, in order.
++    pub(crate) fn reload_startup_lisps_now(&mut self) {
++        if let Ok(st) = self.session.state() {
++            self.startup_lisp_loaded.remove(&st.uid);
++        }
++        self.load_startup_lisps();
++    }
++
+     /// The largest file [`Self::open_bytes`] opens. A drawing opened from its contents (the
+     /// browser, where files have no path) is held in memory several times over while it is decoded,
+     /// so it is capped below the DWG reader's own limit instead of running out of memory.
+@@ -1174,6 +1380,8 @@ impl CadApp {
+         self.drain_control(ctx);
+         self.finish_pick(ctx);
+         self.finish_opening();
++        // Startup Suite: load the configured `.lsp` files once into every new or opened drawing.
++        self.load_startup_lisps();
+         // Finishing an open switches to the new drawing.
+         capture::note_identity(self, ctx);
+         capture::drain(self, ctx);
+@@ -1379,7 +1587,9 @@ impl CadApp {
          }
      }
  
@@ -2257,7 +3035,7 @@ index d3e5b24..79866b7 100644
      fn draw(&mut self, ui: &mut egui::Ui) {
          let t0 = now_ms();
          if ui.ctx().current_pass_index() == 0 {
-@@ -1393,16 +1482,28 @@ impl CadApp {
+@@ -1393,16 +1603,28 @@ impl CadApp {
          if self.ui.in_window_menu {
              menus::menu_bar(self, ui);
          }
@@ -2289,20 +3067,151 @@ index d3e5b24..79866b7 100644
          self.canvas.esc_used = false;
          egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
              if has_doc {
+@@ -1513,6 +1735,70 @@ pub fn now_ms() -> f64 {
+ }
+ 
+ /// A LISP source file, by its name.
++/// Startup Suite paths as saved: trimmed, empty entries and exact repeats dropped, order kept.
++pub fn normalize_startup_lisps(paths: &[String]) -> Vec<String> {
++    let mut out: Vec<String> = Vec::new();
++    for path in paths {
++        let path = path.trim();
++        if !path.is_empty() && !out.iter().any(|kept| kept == path) {
++            out.push(path.to_string());
++        }
++    }
++    out
++}
++
++/// The file name shown in the Startup Suite list and command-line messages.
++pub fn startup_lisp_name(path: &str) -> String {
++    Path::new(path).file_name().map_or_else(|| path.to_string(), |name| name.to_string_lossy().to_string())
++}
++
++/// Copy a chosen `.lsp` file into the persistent `<settings>/startup_lisps` folder and return
++/// the path to save in `startupLisps`. On Android the SAF picker returns a staged working copy
++/// that the shell prunes later, so copying keeps the startup entry working after a restart.
++fn persist_startup_lisp(path: &str) -> Result<String, String> {
++    let src = Path::new(path);
++    if !is_lisp_file(src) {
++        return Err(format!("Startup LISP: {} is not an AutoLISP (.lsp) file", startup_lisp_name(path)));
++    }
++    let Some(settings) = cadcraft_engine::settings_dir::current() else {
++        if cadcraft_engine::lisp::builtins::read_text_file(path).is_none() {
++            return Err(format!("Startup LISP: can't read {}", startup_lisp_name(path)));
++        }
++        return Ok(path.to_string());
++    };
++    let dir = settings.join("startup_lisps");
++    std::fs::create_dir_all(&dir).map_err(|e| format!("Startup LISP: could not create {}: {e}", dir.display()))?;
++    let bytes = std::fs::read(src).map_err(|e| format!("Startup LISP: can't read {}: {e}", startup_lisp_name(path)))?;
++    // Already in the persistent folder: keep that exact path.
++    let same_dir = match (std::fs::canonicalize(src), std::fs::canonicalize(&dir)) {
++        (Ok(s), Ok(d)) => s.parent() == Some(d.as_path()),
++        _ => false,
++    };
++    if same_dir {
++        return Ok(std::fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf()).to_string_lossy().into_owned());
++    }
++    let file_name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "startup.lsp".to_string());
++    let mut dest = dir.join(&file_name);
++    if dest.exists() && std::fs::read(&dest).ok().as_deref() != Some(bytes.as_slice()) {
++        let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "startup".to_string());
++        for n in 2..1000u32 {
++            let candidate = dir.join(format!("{stem}_{n}.lsp"));
++            if !candidate.exists() {
++                dest = candidate;
++                break;
++            }
++            if std::fs::read(&candidate).ok().as_deref() == Some(bytes.as_slice()) {
++                dest = candidate;
++                break;
++            }
++        }
++    }
++    if std::fs::read(&dest).ok().as_deref() != Some(bytes.as_slice()) {
++        std::fs::write(&dest, &bytes).map_err(|e| format!("Startup LISP: could not save {}: {e}", dest.display()))?;
++    }
++    Ok(dest.to_string_lossy().into_owned())
++}
++
+ fn is_lisp_file(name: impl AsRef<Path>) -> bool {
+     name.as_ref().extension().is_some_and(|e| e.eq_ignore_ascii_case("lsp"))
+ }
+@@ -2005,4 +2291,51 @@ mod tests {
+         assert_eq!(a.ui.last_lisp_dir.as_deref(), Some("lisp-folder"));
+         assert_eq!(a.ui.last_pgp_dir.as_deref(), Some("pgp-folder"));
+     }
++
++    #[test]
++    fn startup_lisps_load_once_per_drawing_skip_bad_files_and_round_trip_the_profile() {
++        let dir = std::env::temp_dir().join(format!("cadcraft-startup-lisps-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        std::fs::create_dir_all(&dir).unwrap();
++        let a_path = dir.join("a.lsp");
++        let b_path = dir.join("b.lsp");
++        let missing = dir.join("missing.lsp");
++        std::fs::write(&a_path, "(setq cc-startup-a 11) (princ)").unwrap();
++        std::fs::write(&b_path, "(setq cc-startup-b 22) (princ)").unwrap();
++        let mut a = app();
++        a.ui.startup_lisps = vec![
++            a_path.to_string_lossy().to_string(),
++            missing.to_string_lossy().to_string(),
++            b_path.to_string_lossy().to_string(),
++            a_path.to_string_lossy().to_string(),
++        ];
++        a.load_startup_lisps();
++        let loaded = |app: &CadApp, name: &str| app.session.log.iter().filter(|line| line.as_str() == format!("Startup LISP loaded: {name}")).count();
++        assert_eq!(loaded(&a, "a.lsp"), 1, "first file loaded once though listed twice: {:?}", a.session.log);
++        assert!(a.session.log.iter().any(|line| line.contains("Startup LISP failed: missing.lsp")), "the missing file is reported: {:?}", a.session.log);
++        assert_eq!(loaded(&a, "b.lsp"), 1, "loading continued after the missing file: {:?}", a.session.log);
++        // A second tick does not load the same files into the same drawing again.
++        a.load_startup_lisps();
++        assert_eq!(loaded(&a, "a.lsp"), 1);
++        assert_eq!(loaded(&a, "b.lsp"), 1);
++        // A new drawing gets its own Startup Suite load.
++        a.session.new_drawing(false);
++        a.load_startup_lisps();
++        assert_eq!(loaded(&a, "a.lsp"), 2, "a new drawing loads the Startup Suite again");
++        assert_eq!(loaded(&a, "b.lsp"), 2);
++        // "Reload Now" runs them again in the current drawing.
++        a.reload_startup_lisps_now();
++        assert_eq!(loaded(&a, "a.lsp"), 3);
++        // options {} reports and sets startupLisps (deduplicated, order kept); profile saves it.
++        let r = a.run("options", json!({ "startupLisps": ["one.lsp", "one.lsp", " ", "two.lsp"] })).unwrap();
++        assert_eq!(r["startupLisps"], json!(["one.lsp", "two.lsp"]));
++        let saved: Value = serde_json::from_str(&a.profile_json()).unwrap();
++        assert_eq!(saved["startupLisps"], json!(["one.lsp", "two.lsp"]));
++        let mut restarted = CadApp::new(cadcraft_engine::Session::default(), crate::Services::default());
++        restarted.load_profile(&a.profile_json());
++        assert_eq!(restarted.ui.startup_lisps, vec!["one.lsp".to_string(), "two.lsp".to_string()]);
++        assert!(a.run("options", json!({ "startupLisps": "one.lsp" })).is_err(), "a non-array startupLisps is refused");
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++
+ }
 diff --git a/crates/ui-egui/src/menus.rs b/crates/ui-egui/src/menus.rs
-index 3f9fc60..3354b94 100644
+index 3f9fc60..1836be3 100644
 --- a/crates/ui-egui/src/menus.rs
 +++ b/crates/ui-egui/src/menus.rs
-@@ -134,6 +134,8 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
+@@ -134,6 +134,16 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
      ("ui.dialog.about", "About CADCraft", &["Help", "About CADCraft"], None),
      ("ui.dialog.commands", "Command Reference", &["Help", "CADCraft Help"], Some("F1")),
      ("ui.toggle.history", "Command History", &["Window", "Command History"], Some("F2")),
 +    ("ui.style.ribbon", "Ribbon Style", &["Window", "Ribbon Style"], None),
 +    ("ui.style.classic", "AutoCAD Classic Style", &["Window", "AutoCAD Classic Style"], None),
++    ("ui.classic.toolbar.standard", "Standard", &["Window", "Classic Toolbars", "Standard"], None),
++    ("ui.classic.toolbar.props", "Properties", &["Window", "Classic Toolbars", "Properties"], None),
++    ("ui.classic.toolbar.layerCombo", "Current Layer", &["Window", "Classic Toolbars", "Current Layer"], None),
++    ("ui.classic.toolbar.draw", "Draw", &["Window", "Classic Toolbars", "Draw"], None),
++    ("ui.classic.toolbar.modify", "Modify", &["Window", "Classic Toolbars", "Modify"], None),
++    ("ui.classic.toolbar.annotate", "Annotation", &["Window", "Classic Toolbars", "Annotation"], None),
++    ("ui.classic.toolbar.showall", "Show All Toolbars", &["Window", "Classic Toolbars", "Show All Toolbars"], None),
++    ("ui.classic.toolbar.reset", "Reset Toolbar Layout", &["Window", "Classic Toolbars", "Reset Toolbar Layout"], None),
      ("ui.cmdline.lines", "Command Line History Lines", &[], None),
      ("ui.cmdline.clear", "Clear Command History", &[], None),
      ("ui.dialog.language", "Interface Language", &["Edit", "Interface Language"], None),
-@@ -304,6 +306,13 @@ fn run_ui_toggle_command(app: &mut CadApp, id: &str, params: &Value) -> Option<R
+@@ -304,6 +314,13 @@ fn run_ui_toggle_command(app: &mut CadApp, id: &str, params: &Value) -> Option<R
          }
          "ui.toggle.palettes" => {
              toggle(&mut app.ui.show_palettes, params);
@@ -2316,7 +3225,7 @@ index 3f9fc60..3354b94 100644
              Ok(Value::Null)
          }
          "ui.toggle.toolbar" => {
-@@ -350,6 +359,13 @@ fn run_ui_toggle_command(app: &mut CadApp, id: &str, params: &Value) -> Option<R
+@@ -350,6 +367,39 @@ fn run_ui_toggle_command(app: &mut CadApp, id: &str, params: &Value) -> Option<R
              toggle(&mut app.cmd.expanded, if id == "textscr" { &open } else { params });
              Ok(json!({ "on": app.cmd.expanded }))
          }
@@ -2327,14 +3236,40 @@ index 3f9fc60..3354b94 100644
 +            app.set_interface_style(id == "ui.style.classic");
 +            Ok(json!({ "showRibbon": app.ui.show_ribbon, "classic": !app.ui.show_ribbon }))
 +        }
++        // Classic top toolbar groups: toggle one (or `{"on": true|false}`), show all hidden
++        // groups again, or put all six back in their default docked places.
++        "ui.classic.toolbar.standard"
++        | "ui.classic.toolbar.props"
++        | "ui.classic.toolbar.layerCombo"
++        | "ui.classic.toolbar.draw"
++        | "ui.classic.toolbar.modify"
++        | "ui.classic.toolbar.annotate" => {
++            let group = id.trim_start_matches("ui.classic.toolbar.");
++            match params.get("on").and_then(Value::as_bool) {
++                Some(true) => crate::classic::dock_toolbar(app, group),
++                Some(false) => crate::classic::hide_toolbar(app, group),
++                None => crate::classic::toggle_toolbar(app, group),
++            }
++            Ok(json!({
++                "classicToolbars": crate::classic::toolbars_json(&app.ui.classic_hidden_toolbars, &app.ui.classic_floating_toolbars)
++            }))
++        }
++        "ui.classic.toolbar.showall" => {
++            crate::classic::show_all_toolbars(app);
++            Ok(json!({ "classicHiddenToolbars": crate::classic::normalized_hidden(&app.ui.classic_hidden_toolbars) }))
++        }
++        "ui.classic.toolbar.reset" => {
++            crate::classic::reset_toolbars(app);
++            Ok(json!({ "classicToolbars": crate::classic::toolbars_json(&app.ui.classic_hidden_toolbars, &app.ui.classic_floating_toolbars) }))
++        }
          _ => return None,
      };
      Some(result)
 diff --git a/crates/ui-egui/src/options.rs b/crates/ui-egui/src/options.rs
-index 9005421..d6a8ab6 100644
+index 9005421..f1e7c1c 100644
 --- a/crates/ui-egui/src/options.rs
 +++ b/crates/ui-egui/src/options.rs
-@@ -21,6 +21,12 @@
+@@ -21,6 +21,16 @@
  //! | `rightClickDefault`, `rightClickEdit` | with the time-sensitive right-click off, a right-click with no command running and nothing (`Default`) or something (`Edit`) selected: `"menu"` (the shortcut menu, default) or `"repeat"` (the last command) |
  //! | `rightClickCommand` | a right-click while a command runs, with the time-sensitive right-click off: `"menu"` (default), `"enter"`, or `"menuWithOptions"` (the menu when the prompt has options, else Enter) |
  //! | `systemCursor` | keep the system cursor visible over the drawing area |
@@ -2343,11 +3278,15 @@ index 9005421..d6a8ab6 100644
 +//! | `openPalettes` | the palette whose open state is kept across restarts and style switches: only `properties` (`["properties"]` while the Properties palette is open in the dock, else `[]`); the other palettes never open by themselves (string array) |
 +//! | `propertiesDockSide` | the dock side the Properties palette opens on: `"left"` or `"right"` (the default); kept across restarts, style switches and closing/reopening the palette |
 +//! | `classicToolbarOrder` | the Classic toolbars' movable groups in their two rows: `standard` (Standard+Layers), `props` (the Properties colour and linetype drop-downs), `layerCombo` (the current-layer drop-down), `draw`, `modify`, `annotate` (`{"row1": [...], "row2": [...]}`) |
++//! | `classicHiddenToolbars` | hidden Classic toolbar groups (closed with × or the toolbar menu), a string array of group ids |
++//! | `classicFloatingToolbars` | Classic toolbar groups floated out of the top bar, as a small window at `[x, y]`: `{"draw": [120, 240], ...}` |
++//! | `classicToolbars` | all six Classic toolbar groups at once: `{"standard": {"state": "docked"}, "draw": {"state": "floating", "pos": [x, y]}, "annotate": {"state": "hidden"}, ...}`; also accepts `"docked"` / `"floating"` / `"hidden"` strings |
++//! | `startupLisps` | Startup Suite: `.lsp` files loaded automatically into every new or opened drawing, in order (string array of paths) |
 +//! | `ribbonPanelOrder` | the Ribbon Home tab's panels in their dragged left-to-right order: built-in panel names (`Draw`, `Modify`, `Annotation`, `Layers`, `Block`, `Properties`) and docked palette ids (`layers`, `properties`, `blocks`, `externalReferences`) (string array) |
  //! | `systemTitleBar` | where the desktop leaves the window frame to the app (GNOME on Wayland), keep the desktop's frame instead of the framework's title bar with the window buttons |
  //! | `historyLines` | command-line history lines, 0–12 |
  //! | `modelBackground`, `paperBackground` | `"#rrggbb"`, or `null` for the default |
-@@ -247,6 +253,12 @@ struct UiChanges {
+@@ -247,6 +257,16 @@ struct UiChanges {
      right_click_edit: Option<IdleClick>,
      right_click_command: Option<CommandClick>,
      interface_scale: Option<f32>,
@@ -2357,10 +3296,14 @@ index 9005421..d6a8ab6 100644
 +    open_palettes: Option<Vec<String>>,
 +    properties_dock_side: Option<crate::docking::PaletteSide>,
 +    classic_toolbar_order: Option<crate::classic::ToolbarOrder>,
++    classic_hidden_toolbars: Option<Vec<String>>,
++    classic_floating_toolbars: Option<std::collections::BTreeMap<String, [f32; 2]>>,
++    classic_toolbars: Option<Value>,
++    startup_lisps: Option<Vec<String>>,
      check_updates_at_start: Option<bool>,
  }
  
-@@ -270,6 +282,55 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
+@@ -270,6 +290,74 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
          }
          "saveFormat" => c.save_format = Some(crate::SaveFormat::parse(text()?).ok_or("saveFormat must be dxf or dwg")?),
          "systemCursor" => c.system_cursor = Some(v.as_bool().ok_or("systemCursor must be true or false")?),
@@ -2413,10 +3356,29 @@ index 9005421..d6a8ab6 100644
 +        "classicToolbarOrder" => {
 +            c.classic_toolbar_order = Some(crate::classic::parse_order(v)?);
 +        }
++        "classicHiddenToolbars" => {
++            c.classic_hidden_toolbars = Some(crate::classic::parse_hidden(v)?);
++        }
++        "classicFloatingToolbars" => {
++            c.classic_floating_toolbars = Some(crate::classic::parse_floating(v)?);
++        }
++        "classicToolbars" => {
++            // Validate now; applied over the current per-group states in `apply_ui` so the
++            // object may name only the groups it changes.
++            let mut hidden = Vec::new();
++            let mut floating = std::collections::BTreeMap::new();
++            crate::classic::parse_combined(v, &mut hidden, &mut floating)?;
++            c.classic_toolbars = Some(v.clone());
++        }
++        "startupLisps" => {
++            let list = v.as_array().ok_or("startupLisps must be an array of .lsp file paths")?;
++            let paths: Vec<String> = list.iter().filter_map(|entry| entry.as_str().map(str::to_string)).collect();
++            c.startup_lisps = Some(crate::normalize_startup_lisps(&paths));
++        }
          "systemTitleBar" => c.system_title_bar = Some(v.as_bool().ok_or("systemTitleBar must be true or false")?),
          "historyLines" => {
              let n = v.as_u64().filter(|n| *n <= crate::cmdline::MAX_LINES as u64).ok_or("historyLines must be a whole number from 0 to 12")?;
-@@ -333,6 +394,12 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
+@@ -333,6 +421,25 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
      m.insert("interfaceLanguage".into(), json!(app.ui.interface_language.code()));
      m.insert("saveFormat".into(), json!(app.ui.save_format.as_str()));
      m.insert("systemCursor".into(), json!(app.ui.system_cursor));
@@ -2426,10 +3388,23 @@ index 9005421..d6a8ab6 100644
 +    m.insert("openPalettes".into(), json!(app.ui.open_palettes));
 +    m.insert("propertiesDockSide".into(), json!(app.ui.properties_dock_side.as_str()));
 +    m.insert("classicToolbarOrder".into(), json!(crate::classic::resolved_order(&app.ui.classic_toolbar_order)));
++    m.insert(
++        "classicHiddenToolbars".into(),
++        json!(crate::classic::normalized_hidden(&app.ui.classic_hidden_toolbars)),
++    );
++    m.insert(
++        "classicFloatingToolbars".into(),
++        json!(crate::classic::normalized_floating(&app.ui.classic_floating_toolbars, &app.ui.classic_hidden_toolbars)),
++    );
++    m.insert(
++        "classicToolbars".into(),
++        crate::classic::toolbars_json(&app.ui.classic_hidden_toolbars, &app.ui.classic_floating_toolbars),
++    );
++    m.insert("startupLisps".into(), json!(crate::normalize_startup_lisps(&app.ui.startup_lisps)));
      m.insert("systemTitleBar".into(), json!(app.ui.system_title_bar));
      m.insert("historyLines".into(), json!(app.ui.history_lines));
      m.insert("modelBackground".into(), color_json(o.model_background));
-@@ -393,6 +460,34 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
+@@ -393,6 +500,52 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
      if let Some(b) = ui.system_cursor {
          app.ui.system_cursor = b;
      }
@@ -2454,6 +3429,24 @@ index 9005421..d6a8ab6 100644
 +    if let Some(order) = ui.classic_toolbar_order.clone() {
 +        app.ui.classic_toolbar_order = order;
 +    }
++    if ui.classic_hidden_toolbars.is_some() || ui.classic_floating_toolbars.is_some() {
++        let hidden = ui.classic_hidden_toolbars.take().unwrap_or_else(|| app.ui.classic_hidden_toolbars.clone());
++        let floating = ui.classic_floating_toolbars.take().unwrap_or_else(|| app.ui.classic_floating_toolbars.clone());
++        app.ui.classic_hidden_toolbars = crate::classic::normalized_hidden(&hidden);
++        app.ui.classic_floating_toolbars =
++            crate::classic::normalized_floating(&floating, &app.ui.classic_hidden_toolbars);
++    }
++    if let Some(patch) = ui.classic_toolbars.take() {
++        let mut hidden = app.ui.classic_hidden_toolbars.clone();
++        let mut floating = app.ui.classic_floating_toolbars.clone();
++        let _ = crate::classic::parse_combined(&patch, &mut hidden, &mut floating);
++        app.ui.classic_hidden_toolbars = hidden;
++        app.ui.classic_floating_toolbars = floating;
++    }
++    if let Some(list) = ui.startup_lisps.take() {
++        app.ui.startup_lisps = list;
++        app.load_startup_lisps();
++    }
 +    // A side chosen while Properties is docked on the other side moves it there (a hidden or
 +    // floating Properties opens on the new side the next time it opens).
 +    if ui.properties_dock_side.is_some() {
@@ -2464,7 +3457,23 @@ index 9005421..d6a8ab6 100644
      if let Some(b) = ui.system_title_bar {
          app.ui.system_title_bar = b;
      }
-@@ -492,6 +587,12 @@ impl CadApp {
+@@ -464,6 +617,7 @@ fn reset_ui(app: &mut CadApp) {
+     let recent_files = std::mem::take(&mut app.ui.recent_files);
+     let shortcuts = std::mem::take(&mut app.ui.shortcuts);
+     let (last_lisp_dir, last_pgp_dir) = (app.ui.last_lisp_dir.take(), app.ui.last_pgp_dir.take());
++    let startup_lisps = std::mem::take(&mut app.ui.startup_lisps);
+     app.ui = crate::UiState {
+         interface_language: language,
+         dialog,
+@@ -472,6 +626,7 @@ fn reset_ui(app: &mut CadApp) {
+         shortcuts,
+         last_lisp_dir,
+         last_pgp_dir,
++        startup_lisps,
+         ..Default::default()
+     };
+     // Where the host has no native menu bar the in-window one is the only menu: the reset must
+@@ -492,6 +647,16 @@ impl CadApp {
              "sysvars": cadcraft_engine::cmd::options::profile(&self.session),
              "aliases": cadcraft_engine::cmd::file::alias_profile(),
              "systemCursor": self.ui.system_cursor,
@@ -2474,10 +3483,14 @@ index 9005421..d6a8ab6 100644
 +            "openPalettes": self.ui.open_palettes,
 +            "propertiesDockSide": self.ui.properties_dock_side.as_str(),
 +            "classicToolbarOrder": crate::classic::resolved_order(&self.ui.classic_toolbar_order),
++            "classicHiddenToolbars": crate::classic::normalized_hidden(&self.ui.classic_hidden_toolbars),
++            "classicFloatingToolbars": crate::classic::normalized_floating(&self.ui.classic_floating_toolbars, &self.ui.classic_hidden_toolbars),
++            "classicToolbars": crate::classic::toolbars_json(&self.ui.classic_hidden_toolbars, &self.ui.classic_floating_toolbars),
++            "startupLisps": crate::normalize_startup_lisps(&self.ui.startup_lisps),
              "modelBackground": color_json(self.options.model_background),
              "paperBackground": color_json(self.options.paper_background),
              "selectionColor": color_json(self.options.selection_color),
-@@ -525,6 +626,12 @@ impl CadApp {
+@@ -525,6 +690,16 @@ impl CadApp {
          let mut c = UiChanges::default();
          for key in [
              "systemCursor",
@@ -2487,10 +3500,14 @@ index 9005421..d6a8ab6 100644
 +            "openPalettes",
 +            "propertiesDockSide",
 +            "classicToolbarOrder",
++            "classicHiddenToolbars",
++            "classicFloatingToolbars",
++            "classicToolbars",
++            "startupLisps",
              "modelBackground",
              "paperBackground",
              "selectionColor",
-@@ -564,6 +671,35 @@ impl CadApp {
+@@ -564,9 +739,55 @@ impl CadApp {
          if let Some(n) = c.interface_scale {
              self.options.interface_scale = n;
          }
@@ -2523,11 +3540,31 @@ index 9005421..d6a8ab6 100644
 +        if let Some(order) = c.classic_toolbar_order {
 +            self.ui.classic_toolbar_order = order;
 +        }
++        if c.classic_hidden_toolbars.is_some() || c.classic_floating_toolbars.is_some() {
++            let hidden = c.classic_hidden_toolbars.unwrap_or_else(|| self.ui.classic_hidden_toolbars.clone());
++            let floating = c.classic_floating_toolbars.unwrap_or_else(|| self.ui.classic_floating_toolbars.clone());
++            self.ui.classic_hidden_toolbars = crate::classic::normalized_hidden(&hidden);
++            self.ui.classic_floating_toolbars = crate::classic::normalized_floating(&floating, &self.ui.classic_hidden_toolbars);
++        }
++        if let Some(patch) = c.classic_toolbars {
++            let mut hidden = self.ui.classic_hidden_toolbars.clone();
++            let mut floating = self.ui.classic_floating_toolbars.clone();
++            let _ = crate::classic::parse_combined(&patch, &mut hidden, &mut floating);
++            self.ui.classic_hidden_toolbars = hidden;
++            self.ui.classic_floating_toolbars = floating;
++        }
++        if let Some(list) = c.startup_lisps {
++            self.ui.startup_lisps = list;
++        }
          if let Some(b) = c.check_updates_at_start {
              self.options.check_updates_at_start = b;
          }
++        self.load_startup_lisps();
+     }
+ }
+ 
 diff --git a/crates/ui-egui/src/options/dialog.rs b/crates/ui-egui/src/options/dialog.rs
-index 218a2e6..b1415e4 100644
+index 218a2e6..68e8262 100644
 --- a/crates/ui-egui/src/options/dialog.rs
 +++ b/crates/ui-egui/src/options/dialog.rs
 @@ -262,6 +262,26 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
@@ -2557,6 +3594,125 @@ index 218a2e6..b1415e4 100644
      // Only where the framework's title bar carries the window buttons (GNOME on Wayland); elsewhere
      // the desktop draws the frame. `CADCRAFT_TITLEBAR` overrides the setting, so it isn't offered then.
      if app.system_title_bar_applies() {
+@@ -279,8 +299,8 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
+     }
+ }
+ 
+-/// Files tab: save format and default version, new-drawing units, autosave interval and autosave file location; edits accumulate in `changes`.
+-fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
++/// Files tab: save format and default version, new-drawing units, autosave interval and autosave file location, the Android all-files-access controls and the Startup Suite; edits accumulate in `changes`.
++fn files(app: &mut CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
+     grid(ui, "options_files", |ui| {
+         save_format_row(ui, app, changes);
+         ui.end_row();
+@@ -310,6 +330,107 @@ fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
+     }
+     hint(ui, crate::tl!("A drawing opened from a file keeps that file's format."));
+     hint(ui, crate::tl!("Drawings with no file yet are saved in the default version. 0 minutes turns automatic save off."));
++    android_files_access(app, ui);
++    startup_lisps_section(app, ui);
++}
++
++/// Android only: "All files access" status and buttons to open the system permission screen
++/// (or reload the user fonts when it is already allowed) and to rescan the font folders now.
++/// Not shown on desktop, the web or in tests, where the host supplies no callbacks.
++fn android_files_access(app: &CadApp, ui: &mut egui::Ui) {
++    let Some(hooks) = &app.services.all_files_access else { return };
++    let granted = (hooks.is_granted)();
++    ui.add_space(8.0);
++    ui.separator();
++    ui.label(RichText::new(crate::tl!("All files access")).strong());
++    let status = format!(
++        "{}: {}",
++        crate::tl!("All files access"),
++        if granted { crate::tl!("Allowed") } else { crate::tl!("Not allowed") }
++    );
++    let color = if granted { Tokens::get().text } else { Tokens::get().text_dim };
++    ui.label(RichText::new(status).color(color));
++    ui.horizontal_wrapped(|ui| {
++        let action = if granted { crate::tl!("Open Settings") } else { crate::tl!("Allow") };
++        if ui.button(action).clicked() {
++            (hooks.request)();
++        }
++        if ui.button(crate::tl!("Reload Fonts")).clicked() {
++            (hooks.reload_fonts)();
++        }
++    });
++    hint(
++        ui,
++        crate::tl!(
++            "Allow CADCraft to read fonts you copied to shared folders such as Download/CADCraft/fonts. When it is already allowed, the button reloads the user fonts at once."
++        ),
++    );
++}
++
++/// Startup Suite: AutoLISP `.lsp` files loaded automatically into every new or opened drawing.
++/// The list shows each file name with a small × to remove it; Add picks a file, copies it into
++/// the app's persistent startup folder and loads it into the current drawing at once.
++fn startup_lisps_section(app: &mut CadApp, ui: &mut egui::Ui) {
++    ui.add_space(8.0);
++    ui.separator();
++    ui.label(RichText::new(crate::tl!("Startup Suite (Auto-load LISP)")).strong());
++    hint(ui, crate::tl!("LISP files in this list load automatically into every new or opened drawing."));
++    let mut remove: Option<String> = None;
++    if app.ui.startup_lisps.is_empty() {
++        hint(ui, crate::tl!("No startup LISP files yet."));
++    } else {
++        egui::ScrollArea::vertical()
++            .id_salt("options_startup_lisps")
++            .max_height(76.0)
++            .show(ui, |ui| {
++                for path in &app.ui.startup_lisps {
++                    ui.horizontal(|ui| {
++                        let name = crate::startup_lisp_name(path);
++                        ui.label(name).on_hover_text(path);
++                        if ui.small_button("×").on_hover_text(crate::tl!("Remove")).clicked() {
++                            remove = Some(path.clone());
++                        }
++                    });
++                }
++            });
++    }
++    if let Some(path) = remove {
++        app.remove_startup_lisp(&path);
++        app.set_status(format!("{}: {}", crate::tl!("Removed from Startup Suite"), crate::startup_lisp_name(&path)));
++    }
++    let mut picked: Option<String> = None;
++    let mut reload = false;
++    ui.horizontal_wrapped(|ui| {
++        let can_add = app.services.pick_lisp.is_some();
++        if ui.add_enabled(can_add, egui::Button::new(crate::tl!("Add"))).clicked() {
++            let dir = app.ui.last_lisp_dir.clone().unwrap_or_default();
++            if let Some(path) = app.services.pick_lisp.as_ref().and_then(|pick| pick(&dir)) {
++                picked = Some(path);
++            }
++        }
++        if ui
++            .add_enabled(!app.ui.startup_lisps.is_empty(), egui::Button::new(crate::tl!("Reload Now")))
++            .clicked()
++        {
++            reload = true;
++        }
++    });
++    if reload {
++        app.reload_startup_lisps_now();
++    }
++    if let Some(path) = picked {
++        if let Some(parent) = std::path::Path::new(&path).parent().and_then(|p| p.to_str()) {
++            app.ui.last_lisp_dir = Some(parent.to_string());
++        }
++        match app.add_startup_lisp_file(&path) {
++            Ok(stored) => app.set_status(format!(
++                "{}: {}",
++                crate::tl!("Added to Startup Suite"),
++                crate::startup_lisp_name(&stored)
++            )),
++            Err(error) => app.set_status(error),
++        }
++    }
+ }
+ 
+ fn save_format_row(ui: &mut egui::Ui, app: &CadApp, changes: &mut Map<String, Value>) {
 diff --git a/crates/ui-egui/src/palettes.rs b/crates/ui-egui/src/palettes.rs
 index 6605d60..64fd050 100644
 --- a/crates/ui-egui/src/palettes.rs
@@ -3858,10 +5014,10 @@ index 3c95b7a..001ab95 100644
 +}
 diff --git a/crates/ui-egui/tests/it/ribbon_home.rs b/crates/ui-egui/tests/it/ribbon_home.rs
 new file mode 100644
-index 0000000..420e3e7
+index 0000000..4b663ef
 --- /dev/null
 +++ b/crates/ui-egui/tests/it/ribbon_home.rs
-@@ -0,0 +1,361 @@
+@@ -0,0 +1,367 @@
 +//! The Ribbon is on by default and palette panels dock into it (`ribbonDockedPanels`);
 +//! `showRibbon: false` switches to the AutoCAD 2008 Classic style with its small top toolbars.
 +//! The Home tab panels' buttons start the same commands as the Tool Sets (#306, #1492).
@@ -4126,10 +5282,16 @@ index 0000000..420e3e7
 +    let new = across.get_by_role_and_label(Role::Button, "New Drawing").rect();
 +    assert!(line.center().x < new.center().x, "the dropped group sits before the Standard group");
 +
-+    // Released on empty space below the toolbars the order does not change.
++    // Released on empty space below the toolbars (the canvas): the group floats as its own
++    // small window instead of staying docked; its saved order is kept for docking again.
 +    let before = across.state().ui.classic_toolbar_order.clone();
 +    long_press_drag(&mut across, "Circle", pos2(300.0, 400.0));
-+    assert_eq!(across.state().ui.classic_toolbar_order, before, "a drop on empty space leaves the order as it was");
++    assert_eq!(across.state().ui.classic_toolbar_order, before, "floating keeps the group's place in the order");
++    assert!(
++        across.state().ui.classic_floating_toolbars.contains_key("draw"),
++        "dropping a group outside the Classic top toolbar floats it: {:?}",
++        across.state().ui.classic_floating_toolbars
++    );
 +}
 +
 +#[test]

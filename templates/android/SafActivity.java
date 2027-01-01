@@ -887,7 +887,13 @@ public final class __CLASS__ extends NativeActivity {
                     if (!Environment.isExternalStorageManager()) {
                         Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
                         intent.setData(Uri.parse("package:" + getPackageName()));
-                        startActivity(intent);
+                        try {
+                            startActivity(intent);
+                        } catch (Exception noPackageScreen) {
+                            // Some ROMs do not have the per-app screen: fall back to the list.
+                            Intent all = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                            startActivity(all);
+                        }
                     }
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
@@ -904,6 +910,22 @@ public final class __CLASS__ extends NativeActivity {
             }
             // Microphone permission is only requested by apps that need it via safRequestMicrophonePermission()
         });
+    }
+
+    /**
+     * Whether CADCraft currently has broad device file access ("All files access" on Android
+     * 11+, the legacy read/write storage permission on Android 10 and older). Called from the
+     * Rust shell to show the current status in Options.
+     */
+    public boolean safHasAllFilesAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return Environment.isExternalStorageManager();
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+                    && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
     }
 
     public void safRequestMicrophonePermission() {
