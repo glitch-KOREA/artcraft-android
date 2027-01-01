@@ -140,10 +140,10 @@ index 15d2dfd..eb342e1 100644
  fn viewports_freezing_hidden(app: &mut CadApp) -> (String, String) {
 diff --git a/crates/ui-egui/src/classic.rs b/crates/ui-egui/src/classic.rs
 new file mode 100644
-index 0000000..4b0e31a
+index 0000000..93e5e0f
 --- /dev/null
 +++ b/crates/ui-egui/src/classic.rs
-@@ -0,0 +1,419 @@
+@@ -0,0 +1,227 @@
 +//! The AutoCAD 2008 Classic style: two rows of 26 dp toolbar icons (32 dp rows, 68 dp in all)
 +//! under the menu bar instead of the Ribbon and the left Tool Sets column, as AutoCAD 2008's
 +//! AutoCAD Classic workspace has. The first row is the Standard toolbar (file, edit, view,
@@ -152,11 +152,9 @@ index 0000000..4b0e31a
 +//! Annotation (dimension, text) toolbars. A "Ribbon" button at the right of the first row switches
 +//! back to the Ribbon style.
 +//!
-+//! Any icon can be dragged onto another one: a vertical line shows where it would land (before or
-+//! after the icon under the pointer, on either row) and releasing it there moves it to that place,
-+//! pushing the icons behind it along (`UiState::classic_toolbar_order`, saved in `profile.json` as
-+//! `classicToolbarOrder`). The Properties and current-layer controls and the Ribbon switch are
-+//! fixed, not part of the movable rows.
++//! The icons are plain buttons: a tap or click runs the tool (with its hover tooltip) and a drag
++//! across a row scrolls it. The Properties and current-layer controls and the Ribbon switch are
++//! fixed parts of the rows.
 +
 +use egui::{Rect, Sense, Stroke, pos2, vec2};
 +
@@ -173,8 +171,6 @@ index 0000000..4b0e31a
 +/// Width of the Ribbon switch at the right of the first row.
 +const SWITCH_W: f32 = 72.0;
 +const SWITCH_FONT: f32 = 14.5;
-+/// The Classic toolbars have two movable icon rows.
-+const ROWS: usize = 2;
 +/// Gap between two icons of a row (their 26 dp squares stay separate touch targets).
 +const ICON_GAP: f32 = 2.0;
 +/// Width of the current-layer drop-down in the first row.
@@ -205,8 +201,8 @@ index 0000000..4b0e31a
 +    (Icon::Blocks, "ui.dialog.blocks", "Blocks"),
 +];
 +
-+/// The Layers toolbar's layer tools shown after its current-layer drop-down (Layer Properties,
-+/// Make Object's Layer Current, Turn Off, Freeze, Lock).
++/// The Layers toolbar's layer tools shown after the Standard icons (Layer Properties, Make
++/// Object's Layer Current, Turn Off, Freeze, Lock).
 +const LAYER_BUTTONS: [usize; 5] = [0, 1, 5, 6, 7];
 +
 +/// The Draw toolbar.
@@ -255,18 +251,7 @@ index 0000000..4b0e31a
 +    (Icon::Table, "table", "Table"),
 +];
 +
-+/// The drag-and-drop payload of a Classic toolbar icon being carried to a new place.
-+#[derive(Clone, Debug)]
-+struct ClassicDrag(String);
-+
-+/// One drawn icon of the Classic rows, this pass, as a place another icon can be dropped on.
-+struct Slot {
-+    cmd: String,
-+    rect: Rect,
-+}
-+
-+/// The icons of the Classic row `row` (0: Standard + Layers tools, 1: Draw + Modify + Annotation)
-+/// in their default order.
++/// The first row's movable icons: the Standard toolbar and the Layers toolbar's layer tools.
 +fn default_row(row: usize) -> Vec<Tool> {
 +    match row {
 +        0 => STANDARD.iter().copied().chain(LAYER_BUTTONS.iter().filter_map(|i| LAYER_TOOLS.get(*i).copied())).collect(),
@@ -274,101 +259,12 @@ index 0000000..4b0e31a
 +    }
 +}
 +
-+/// The Classic toolbar tool with command id `id`, if either row's default layout has it.
-+fn classic_tool(id: &str) -> Option<Tool> {
-+    (0..ROWS).flat_map(default_row).find(|(_, cmd, _)| *cmd == id)
-+}
-+
-+/// Keep only real Classic tool command ids, each once, in at most two rows (from the saved
-+/// `classicToolbarOrder`).
-+pub fn sanitize_order(rows: &[Vec<String>]) -> Vec<Vec<String>> {
-+    let mut used: Vec<String> = Vec::new();
-+    let mut out: Vec<Vec<String>> = Vec::new();
-+    for row in rows.iter().take(ROWS) {
-+        let mut kept = Vec::new();
-+        for id in row {
-+            if classic_tool(id).is_some() && !used.contains(id) {
-+                used.push(id.clone());
-+                kept.push(id.clone());
-+            }
-+        }
-+        out.push(kept);
-+    }
-+    out
-+}
-+
-+/// The two Classic icon rows as shown: the saved order (`UiState::classic_toolbar_order`)
-+/// with unknown or repeated ids dropped, and every Classic tool it does not place sitting back on
-+/// its default row. An empty saved order gives the default AutoCAD 2008 Classic arrangement.
-+pub fn resolved_rows(saved: &[Vec<String>]) -> [Vec<String>; ROWS] {
-+    let mut rows: [Vec<String>; ROWS] = [Vec::new(), Vec::new()];
-+    let mut used: Vec<String> = Vec::new();
-+    for (r, row) in saved.iter().take(ROWS).enumerate() {
-+        for id in row {
-+            if classic_tool(id).is_some() && !used.contains(id) {
-+                used.push(id.clone());
-+                rows[r].push(id.clone());
-+            }
-+        }
-+    }
-+    for (r, default) in (0..ROWS).map(|r| (r, default_row(r))) {
-+        for (_, cmd, _) in default {
-+            if !used.iter().any(|u| u == cmd) {
-+                used.push(cmd.to_string());
-+                rows[r].push(cmd.to_string());
-+            }
-+        }
-+    }
-+    rows
-+}
-+
-+/// Where `cmd` sits among the rows: (row, index).
-+fn find_tool(rows: &[Vec<String>; ROWS], cmd: &str) -> Option<(usize, usize)> {
-+    rows.iter().enumerate().find_map(|(r, row)| row.iter().position(|id| id == cmd).map(|i| (r, i)))
-+}
-+
-+/// Move `drag` out of its place and insert it beside `target`: before it (`after` false) or after
-+/// it (`after` true), on the target's row — so an icon can also cross from one Classic row to the
-+/// other. Icons behind the new place shift along. `None` when the drag would leave `drag` where it
-+/// already is (or either id is not in the rows).
-+pub fn insert_tool(rows: &[Vec<String>; ROWS], drag: &str, target: &str, after: bool) -> Option<[Vec<String>; ROWS]> {
-+    if drag == target {
-+        return None;
-+    }
-+    let (from_row, from_idx) = find_tool(rows, drag)?;
-+    let (to_row, to_idx) = find_tool(rows, target)?;
-+    let mut out = rows.clone();
-+    out[from_row].remove(from_idx);
-+    let mut at = if after { to_idx + 1 } else { to_idx };
-+    if from_row == to_row && from_idx < at {
-+        at -= 1;
-+    }
-+    if from_row == to_row && at == from_idx {
-+        return None;
-+    }
-+    let dest = &mut out[to_row];
-+    let at = at.min(dest.len());
-+    dest.insert(at, drag.to_string());
-+    Some(out)
-+}
-+
-+fn toolbar_row(ui: &mut egui::Ui, ids: &[String], slots: &mut Vec<Slot>, clicked: &mut Option<String>) {
-+    for id in ids {
-+        let Some((icon, cmd, tip)) = classic_tool(id) else { continue };
++fn toolbar_row(ui: &mut egui::Ui, tools: &[Tool], clicked: &mut Option<String>) {
++    for (icon, cmd, tip) in tools {
 +        ui.add_enabled_ui(palettes::command_known(cmd), |ui| {
-+            // A mouse drag picks the icon up at once; on a touch screen it is a press-and-hold
-+            // (see `icons::drag_sense`), so swiping across the row still scrolls it.
-+            let resp = icons::drag_button(ui, icon, ICON, tip, icons::drag_sense(ui));
-+            if resp.long_touched()
-+                || resp.drag_started()
-+                || (resp.dragged() && !egui::DragAndDrop::has_payload_of_type::<ClassicDrag>(ui.ctx()))
-+            {
-+                egui::DragAndDrop::set_payload(ui.ctx(), ClassicDrag(cmd.to_string()));
-+            }
-+            if resp.clicked() {
++            if icons::button(ui, *icon, ICON, tip, false).clicked() {
 +                *clicked = Some(cmd.to_string());
 +            }
-+            slots.push(Slot { cmd: cmd.to_string(), rect: resp.rect });
 +        });
 +    }
 +}
@@ -382,10 +278,9 @@ index 0000000..4b0e31a
 +/// Draw the Classic style's two icon toolbar rows as a top panel under the menu bar.
 +pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
 +    let t = Tokens::get();
-+    let rows = resolved_rows(&app.ui.classic_toolbar_order);
++    let rows = [default_row(0), default_row(1)];
 +    let mut clicked: Option<String> = None;
 +    let mut to_ribbon = false;
-+    let mut slots: Vec<Slot> = Vec::new();
 +    egui::Panel::top("cc_classic_toolbars")
 +        .exact_size(total_height())
 +        .resizable(false)
@@ -399,7 +294,7 @@ index 0000000..4b0e31a
 +                egui::ScrollArea::horizontal().id_salt("classic_row1").auto_shrink([false, false]).show(ui, |ui| {
 +                    ui.horizontal(|ui| {
 +                        ui.spacing_mut().item_spacing = vec2(ICON_GAP, 0.0);
-+                        toolbar_row(ui, &rows[0], &mut slots, &mut clicked);
++                        toolbar_row(ui, &rows[0], &mut clicked);
 +                        separator(ui);
 +                        palettes::properties_toolbar(app, ui, ROW_H - 2.0, false);
 +                        separator(ui);
@@ -424,40 +319,11 @@ index 0000000..4b0e31a
 +                egui::ScrollArea::horizontal().id_salt("classic_row2").auto_shrink([false, false]).show(ui, |ui| {
 +                    ui.horizontal(|ui| {
 +                        ui.spacing_mut().item_spacing = vec2(ICON_GAP, 0.0);
-+                        toolbar_row(ui, &rows[1], &mut slots, &mut clicked);
++                        toolbar_row(ui, &rows[1], &mut clicked);
 +                    });
 +                });
 +            });
 +        });
-+    // A dragged Classic icon: a vertical line at the left or right half of the icon under the
-+    // pointer shows where it would land (on either row); releasing there moves it, and releasing
-+    // anywhere else leaves the order as it was.
-+    if let Some(drag) = egui::DragAndDrop::payload::<ClassicDrag>(ui.ctx()) {
-+        let ptr = ui.ctx().pointer_interact_pos().or_else(|| ui.ctx().pointer_latest_pos());
-+        if let Some(ptr) = ptr {
-+            let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("cc_classic_insert")));
-+            // The icon being carried wears an accent ring until it is dropped.
-+            if let Some(src) = slots.iter().find(|s| s.cmd == drag.0) {
-+                p.rect_stroke(src.rect, 4.0, Stroke::new(2.0, t.accent), egui::StrokeKind::Outside);
-+            }
-+            let target = slots.iter().find(|s| s.rect.contains(ptr) && s.cmd != drag.0);
-+            if let Some(slot) = target {
-+                let after = ptr.x >= slot.rect.center().x;
-+                let x = if after { slot.rect.right() + ICON_GAP / 2.0 } else { slot.rect.left() - ICON_GAP / 2.0 };
-+                p.vline(x, egui::Rangef::new(slot.rect.top() - 3.0, slot.rect.bottom() + 3.0), Stroke::new(3.0, t.accent));
-+            }
-+            if ui.ctx().input(|i| i.pointer.any_released()) {
-+                if let Some(slot) = target {
-+                    let after = ptr.x >= slot.rect.center().x;
-+                    if let Some(order) = insert_tool(&rows, &drag.0, &slot.cmd, after) {
-+                        app.ui.classic_toolbar_order = order.to_vec();
-+                    }
-+                }
-+                egui::DragAndDrop::clear_payload(ui.ctx());
-+            }
-+            ui.ctx().request_repaint();
-+        }
-+    }
 +    if to_ribbon {
 +        app.set_interface_style(false);
 +    }
@@ -489,80 +355,73 @@ index 0000000..4b0e31a
 +        assert_eq!(total_height(), 68.0, "two rows, the gap and the 2 dp padding make 68 dp");
 +        assert!(ICON <= ROW_H, "the 26 dp icon and touch target fit inside a 32 dp row");
 +        assert!(ICON > 18.0, "the icons are larger than the earlier 18 px ones");
++        assert_eq!(ROW_GAP, 2.0);
++        assert_eq!(ICON_GAP, 2.0);
 +    }
 +
 +    #[test]
-+    fn every_classic_tool_has_one_place_and_the_default_rows_hold_them_all() {
-+        let rows = resolved_rows(&[]);
-+        let mut ids: Vec<&str> = rows.iter().flatten().map(String::as_str).collect();
++    fn every_classic_tool_has_one_place() {
++        let rows = [default_row(0), default_row(1)];
++        let mut ids: Vec<&str> = rows.iter().flatten().map(|(_, cmd, _)| *cmd).collect();
 +        assert_eq!(rows[0].len(), STANDARD.len() + LAYER_BUTTONS.len());
 +        assert_eq!(rows[1].len(), DRAW.len() + MODIFY.len() + ANNOTATE.len());
 +        let count = ids.len();
 +        ids.sort_unstable();
 +        ids.dedup();
 +        assert_eq!(ids.len(), count, "a tool sits in two places");
-+        for id in &ids {
-+            assert!(classic_tool(id).is_some(), "{id} is not a Classic tool");
-+        }
-+    }
-+
-+    #[test]
-+    fn a_classic_order_keeps_its_swaps_and_restores_dropped_or_unknown_ids() {
-+        let defaults = resolved_rows(&[]);
-+        let mut saved: Vec<Vec<String>> = defaults.to_vec();
-+        saved[0].remove(0);
-+        saved[1].insert(2, defaults[0][0].clone());
-+        let rows = resolved_rows(&saved);
-+        assert_eq!(rows[1][2], defaults[0][0], "a moved tool stays on its new row");
-+        assert!(rows[0].contains(&defaults[0][1]));
-+        // Unknown, repeated and surplus entries are dropped; a missing tool goes back to its default row.
-+        let dirty = vec![vec!["not.a.tool".to_string(), "line".to_string(), "line".to_string()], vec![]];
-+        let rows = resolved_rows(&dirty);
-+        assert_eq!(rows[0][0], "line", "line was placed on row 1");
-+        assert_eq!(rows[0].iter().filter(|id| *id == "line").count(), 1);
-+        assert!(rows[1].contains(&"circle".to_string()), "the other Draw tools stay on row 2");
-+        assert_eq!(rows.iter().map(Vec::len).sum::<usize>(), classic_rows_total());
-+        assert_eq!(sanitize_order(&dirty), vec![vec!["line".to_string()], vec![]]);
-+    }
-+
-+    fn classic_rows_total() -> usize {
-+        (0..ROWS).map(|r| default_row(r).len()).sum()
-+    }
-+
-+    #[test]
-+    fn dragging_a_classic_icon_inserts_it_between_the_icons_of_either_row() {
-+        let rows = resolved_rows(&[]);
-+        let first = rows[0][0].clone();
-+        let second = rows[0][1].clone();
-+        let third = rows[0][2].clone();
-+        // Same row, before the second icon: the dragged icon takes the place just before it.
-+        let moved = insert_tool(&rows, &third, &second, false).unwrap();
-+        assert_eq!(&moved[0][..4], &[first.clone(), third.clone(), second.clone(), rows[0][3].clone()]);
-+        // Same row, after the last icon: it goes to the end of the row.
-+        let last = rows[0].last().unwrap().clone();
-+        let moved = insert_tool(&rows, &first, &last, true).unwrap();
-+        assert_eq!(moved[0].last(), Some(&first));
-+        assert_eq!(moved[0].len(), rows[0].len());
-+        // Across the rows: dragging a row 2 icon after the second icon of row 1.
-+        let draw_first = rows[1][0].clone();
-+        let moved = insert_tool(&rows, &draw_first, &second, true).unwrap();
-+        assert_eq!(&moved[0][..3], &[first.as_str(), second.as_str(), draw_first.as_str()]);
-+        assert_eq!(moved[1].len(), rows[1].len() - 1);
-+        assert_eq!(moved[0].len(), rows[0].len() + 1);
-+        assert!(!moved[1].contains(&draw_first), "the dragged icon left its old row");
-+        // And from row 1 down to row 2.
-+        let standard_first = rows[0][0].clone();
-+        let modify = rows[1][DRAW.len()].clone();
-+        let moved = insert_tool(&rows, &standard_first, &modify, false).unwrap();
-+        assert_eq!(moved[1][DRAW.len()], standard_first, "it sits just before the Modify tool");
-+        assert_eq!(moved[1][DRAW.len() + 1], modify);
-+        // Dropping on itself, or beside itself where it already is, changes nothing.
-+        assert!(insert_tool(&rows, &first, &first, false).is_none());
-+        assert!(insert_tool(&rows, &first, &second, false).is_none(), "already just before the second icon");
-+        assert!(insert_tool(&rows, &second, &first, true).is_none(), "already just after the first icon");
-+        assert!(insert_tool(&rows, &first, "not.a.tool", false).is_none());
 +    }
 +}
+diff --git a/crates/ui-egui/src/context_menu.rs b/crates/ui-egui/src/context_menu.rs
+index d0a09d3..2d2fda8 100644
+--- a/crates/ui-egui/src/context_menu.rs
++++ b/crates/ui-egui/src/context_menu.rs
+@@ -1,7 +1,8 @@
+ //! The canvas's right-click menus, after AutoCAD's shortcut menus:
+ //!
+ //! - **No command running** ([`entries`], opened by holding the button: a quick right-click is
+-//!   Enter, which repeats the last command): Repeat the last command, Recent Commands, the
++//!   Enter, which repeats the last command — in the AutoCAD Classic style a right-click opens the
++//!   menu instead): Repeat the last command, Recent Commands, the
+ //!   Clipboard and Isolate; with a selection the editing commands, Draw Order, Group, the edit
+ //!   commands of the selected object type, Select Similar and Deselect All; then Undo/Redo,
+ //!   Pan/Zoom, Quick Select, Find, Properties and Options.
+@@ -404,11 +405,14 @@ pub fn show(app: &mut CadApp, resp: &egui::Response) {
+     // (Default mode) or a selection (Edit mode), a right-click may repeat the last command instead
+     // of opening the menu. With no last command yet, it opens the menu. With the time-sensitive
+     // right-click on, a quick click is already Enter ([`in_command`]) and a longer one is this
+-    // menu, as in AutoCAD.
++    // menu, as in AutoCAD. The Classic style (AutoCAD 2008 toolbars, no Ribbon) always opens the
++    // menu instead of repeating the last command.
++    let classic = !app.ui.show_ribbon;
+     let o = &app.options;
+     let mode =
+         if o.right_click_default == o.right_click_edit || app.session.selection().is_empty() { o.right_click_default } else { o.right_click_edit };
+     if !snap
++        && !classic
+         && !o.time_sensitive_right_click
+         && mode == crate::options::IdleClick::Repeat
+         && let Some(last) = app.session.last_command.clone()
+@@ -478,9 +482,18 @@ pub fn in_command(app: &mut CadApp, ui: &egui::Ui, inside: bool, right_clicked:
+     if !running {
+         // Between commands a quick click is Enter too (as in AutoCAD): it runs the typed command,
+         // or repeats the last one; held, it opens the shortcut menu. A grip with options keeps
+-        // its menu.
++        // its menu. In the Classic style a right-click opens the shortcut menu (the edit and
++        // Properties entries included), as the Ribbon style does, instead of repeating.
+         let something = !app.cmd.buffer.trim().is_empty() || app.session.last_command.is_some();
+-        return timed && quick && inside && right_clicked && !app.canvas.snap_menu && app.canvas.grip_menu.is_none() && something;
++        let classic = !app.ui.show_ribbon;
++        return timed
++            && quick
++            && inside
++            && right_clicked
++            && !app.canvas.snap_menu
++            && app.canvas.grip_menu.is_none()
++            && something
++            && !classic;
+     }
+     let mut clicked = None;
+     let popup = egui::Popup::new(popup_id, ctx, egui::PopupAnchor::PointerFixed, ui.layer_id())
 diff --git a/crates/ui-egui/src/docking.rs b/crates/ui-egui/src/docking.rs
 index 77676c7..9f20225 100644
 --- a/crates/ui-egui/src/docking.rs
@@ -968,7 +827,7 @@ index ca83a29..367d811 100644
  	Unload	Scarica
  	Unloaded	Scaricato
 diff --git a/crates/ui-egui/src/i18n/ko.tsv b/crates/ui-egui/src/i18n/ko.tsv
-index 2c3b99a..3c8e72f 100644
+index 2c3b99a..a4831f5 100644
 --- a/crates/ui-egui/src/i18n/ko.tsv
 +++ b/crates/ui-egui/src/i18n/ko.tsv
 @@ -3,6 +3,7 @@
@@ -987,7 +846,7 @@ index 2c3b99a..3c8e72f 100644
  	Saved Path	저장된 경로
  	Unload	언로드
  	Unloaded	언로드됨
-@@ -1292,3 +1294,12 @@ menu	Modify	수정
+@@ -1292,3 +1294,13 @@ menu	Modify	수정
  
  # ArtCraft feature naming
  	Additional Tools	추가 도구
@@ -1000,6 +859,7 @@ index 2c3b99a..3c8e72f 100644
 +	Drop outside the Ribbon to float the palette	리본 밖에 놓아 팔레트를 창으로 분리
 +	Float Palette	창으로 분리
 +	Drag to reorder · × floats the palette	끌어서 순서 이동 · ×를 누르면 창으로 분리
++	Drag to reorder	끌어서 순서 이동
 diff --git a/crates/ui-egui/src/i18n/pt_br.tsv b/crates/ui-egui/src/i18n/pt_br.tsv
 index 6e38cc8..b245b8e 100644
 --- a/crates/ui-egui/src/i18n/pt_br.tsv
@@ -1148,43 +1008,8 @@ index 2922934..b9ce136 100644
  	Use for this layout	用于此布局
  	Display plot styles	显示打印样式
  	No plot style tables.	没有打印样式表。
-diff --git a/crates/ui-egui/src/icons.rs b/crates/ui-egui/src/icons.rs
-index fdce8b3..64a28b1 100644
---- a/crates/ui-egui/src/icons.rs
-+++ b/crates/ui-egui/src/icons.rs
-@@ -1149,10 +1149,29 @@ pub fn button(ui: &mut egui::Ui, icon: Icon, size: f32, tooltip: &str, selected:
- /// button in its own colours: transparent, the hover tint, the active-tab fill while selected, and an accent ring
- /// inside it while it has keyboard focus.
- pub fn button_bare(ui: &mut egui::Ui, icon: Icon, size: f32, tooltip: &str, selected: bool) -> egui::Response {
-+    button_sensed(ui, icon, size, tooltip, selected, egui::Sense::click())
-+}
-+
-+/// [`button`] that can also start moving the icon to another place on the bar: the Classic
-+/// toolbars and the Ribbon draw their icons with it. `sense` is [`egui::Sense::click_and_drag`]
-+/// for a mouse; on a touch screen the caller keeps [`egui::Sense::click`] so a swipe still
-+/// scrolls the bar, and the move starts from a press-and-hold ([`egui::Response::long_touched`]).
-+pub fn drag_button(ui: &mut egui::Ui, icon: Icon, size: f32, tooltip: &str, sense: egui::Sense) -> egui::Response {
-+    button_sensed(ui, icon, size, tooltip, false, sense).on_hover_text(crate::i18n::t(tooltip))
-+}
-+
-+/// The sense a toolbar icon that can be moved between places uses: [`egui::Sense::click_and_drag`]
-+/// for a mouse; on a touch screen only [`egui::Sense::click`], so swiping the bar still scrolls it
-+/// (as before) and a press-and-hold on the icon ([`egui::Response::long_touched`]) starts the move.
-+pub fn drag_sense(ui: &egui::Ui) -> egui::Sense {
-+    if ui.ctx().input(|i| i.has_touch_screen()) { egui::Sense::click() } else { egui::Sense::click_and_drag() }
-+}
-+
-+fn button_sensed(ui: &mut egui::Ui, icon: Icon, size: f32, tooltip: &str, selected: bool, sense: egui::Sense) -> egui::Response {
-     const RADIUS: egui::CornerRadius = egui::CornerRadius::same(3);
-     let t = Tokens::get();
-     let label = crate::i18n::t(tooltip);
--    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
-+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), sense);
-     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label));
-     let fill = if selected {
-         t.tab_active
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index d3e5b24..f6444f1 100644
+index d3e5b24..05b9ed3 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
 @@ -28,6 +28,7 @@ pub mod bedit;
@@ -1203,7 +1028,7 @@ index d3e5b24..f6444f1 100644
  pub mod save_changed;
  pub mod save_loss;
  pub mod shortcut_menus;
-@@ -112,6 +114,20 @@ pub struct UiState {
+@@ -112,6 +114,19 @@ pub struct UiState {
  
      pub interface_language: i18n::Preference,
      pub show_toolsets: bool,
@@ -1212,31 +1037,29 @@ index d3e5b24..f6444f1 100644
 +    /// Palette panels docked into the Ribbon (docking panel ids: `layers`, `properties`, `blocks`,
 +    /// `externalReferences`), in left-to-right order; their floating windows are closed while docked.
 +    pub ribbon_docked_panels: Vec<String>,
-+    /// The Ribbon Home tab's tool buttons in their dragged order: panel name to command ids
-+    /// (`ribbonButtonOrder`); a panel with no entry keeps its default tools.
-+    pub ribbon_button_order: std::collections::BTreeMap<String, Vec<String>>,
-+    /// The Classic style's two icon toolbar rows as command ids, top row first
-+    /// (`classicToolbarOrder`); empty keeps the default AutoCAD 2008 Classic layout.
-+    pub classic_toolbar_order: Vec<Vec<String>>,
++    /// The Ribbon Home tab's panels in their dragged left-to-right order (`ribbonPanelOrder`):
++    /// the built-in panel names (`Draw`, `Modify`, `Annotation`, `Layers`, `Block`, `Properties`)
++    /// and the docked palette ids (`layers`, `properties`, `blocks`, `externalReferences`).
++    /// Panels it does not name keep their default place after the ones it does.
++    pub ribbon_panel_order: Vec<String>,
 +    /// The Ribbon's screen rect this pass (for dropping a dragged palette onto it), not saved.
 +    #[serde(skip)]
 +    pub ribbon_rect: Option<egui::Rect>,
      pub show_palettes: bool,
      pub show_toolbar: bool,
      pub show_file_tabs: bool,
-@@ -214,6 +230,11 @@ impl Default for UiState {
+@@ -214,6 +229,10 @@ impl Default for UiState {
  
              interface_language: i18n::Preference::default(),
              show_toolsets: true,
 +            show_ribbon: true,
 +            ribbon_docked_panels: Vec::new(),
-+            ribbon_button_order: std::collections::BTreeMap::new(),
-+            classic_toolbar_order: Vec::new(),
++            ribbon_panel_order: Vec::new(),
 +            ribbon_rect: None,
              show_palettes: true,
              show_toolbar: true,
              show_file_tabs: true,
-@@ -809,6 +830,34 @@ impl CadApp {
+@@ -809,6 +828,34 @@ impl CadApp {
          self.session.bars_shown = cadcraft_engine::cmd::interface::InterfaceBars { menubar: self.ui.in_window_menu, toolbar: self.ui.show_toolbar };
      }
  
@@ -1271,7 +1094,7 @@ index d3e5b24..f6444f1 100644
      /// The theme the interface shows now (the choice resolved against the OS appearance).
      pub fn shown_theme(&self) -> egui::Theme {
          self.shown_theme.unwrap_or_else(|| self.ui.theme.resolve(None))
-@@ -1379,7 +1428,9 @@ impl CadApp {
+@@ -1379,7 +1426,9 @@ impl CadApp {
          }
      }
  
@@ -1282,7 +1105,7 @@ index d3e5b24..f6444f1 100644
      fn draw(&mut self, ui: &mut egui::Ui) {
          let t0 = now_ms();
          if ui.ctx().current_pass_index() == 0 {
-@@ -1393,16 +1444,26 @@ impl CadApp {
+@@ -1393,16 +1442,26 @@ impl CadApp {
          if self.ui.in_window_menu {
              menus::menu_bar(self, ui);
          }
@@ -1340,32 +1163,30 @@ index 3f9fc60..f7bc228 100644
      };
      Some(result)
 diff --git a/crates/ui-egui/src/options.rs b/crates/ui-egui/src/options.rs
-index 9005421..e59c0a3 100644
+index 9005421..07bd059 100644
 --- a/crates/ui-egui/src/options.rs
 +++ b/crates/ui-egui/src/options.rs
-@@ -21,6 +21,10 @@
+@@ -21,6 +21,9 @@
  //! | `rightClickDefault`, `rightClickEdit` | with the time-sensitive right-click off, a right-click with no command running and nothing (`Default`) or something (`Edit`) selected: `"menu"` (the shortcut menu, default) or `"repeat"` (the last command) |
  //! | `rightClickCommand` | a right-click while a command runs, with the time-sensitive right-click off: `"menu"` (default), `"enter"`, or `"menuWithOptions"` (the menu when the prompt has options, else Enter) |
  //! | `systemCursor` | keep the system cursor visible over the drawing area |
 +//! | `showRibbon` | the Ribbon under the menu bar (default: on); off is the AutoCAD 2008 Classic style |
 +//! | `ribbonDockedPanels` | palette panels docked into the Ribbon (`layers`, `properties`, `blocks`, `externalReferences`), in order (string array) |
-+//! | `ribbonButtonOrder` | the Ribbon Home tab's tool buttons in their dragged order: panel name to command ids (object of string arrays) |
-+//! | `classicToolbarOrder` | the Classic style's two icon rows as command ids, top row first (array of two string arrays) |
++//! | `ribbonPanelOrder` | the Ribbon Home tab's panels in their dragged left-to-right order: built-in panel names (`Draw`, `Modify`, `Annotation`, `Layers`, `Block`, `Properties`) and docked palette ids (`layers`, `properties`, `blocks`, `externalReferences`) (string array) |
  //! | `systemTitleBar` | where the desktop leaves the window frame to the app (GNOME on Wayland), keep the desktop's frame instead of the framework's title bar with the window buttons |
  //! | `historyLines` | command-line history lines, 0–12 |
  //! | `modelBackground`, `paperBackground` | `"#rrggbb"`, or `null` for the default |
-@@ -247,6 +251,10 @@ struct UiChanges {
+@@ -247,6 +250,9 @@ struct UiChanges {
      right_click_edit: Option<IdleClick>,
      right_click_command: Option<CommandClick>,
      interface_scale: Option<f32>,
 +    show_ribbon: Option<bool>,
 +    ribbon_docked_panels: Option<Vec<String>>,
-+    ribbon_button_order: Option<std::collections::BTreeMap<String, Vec<String>>>,
-+    classic_toolbar_order: Option<Vec<Vec<String>>>,
++    ribbon_panel_order: Option<Vec<String>>,
      check_updates_at_start: Option<bool>,
  }
  
-@@ -270,6 +278,52 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
+@@ -270,6 +276,33 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
          }
          "saveFormat" => c.save_format = Some(crate::SaveFormat::parse(text()?).ok_or("saveFormat must be dxf or dwg")?),
          "systemCursor" => c.system_cursor = Some(v.as_bool().ok_or("systemCursor must be true or false")?),
@@ -1383,53 +1204,33 @@ index 9005421..e59c0a3 100644
 +            }
 +            c.ribbon_docked_panels = Some(items);
 +        }
-+        "ribbonButtonOrder" => {
-+            let obj = v.as_object().ok_or("ribbonButtonOrder must be an object of panel names with command ids")?;
-+            let mut map: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
-+            for (panel, ids) in obj {
-+                let list = ids.as_array().ok_or("ribbonButtonOrder values must be arrays of command ids")?;
-+                let mut commands: Vec<String> = Vec::new();
-+                for entry in list {
-+                    if let Some(text) = entry.as_str() {
-+                        commands.push(text.trim().to_string());
-+                    }
++        "ribbonPanelOrder" => {
++            let list = v.as_array().ok_or("ribbonPanelOrder must be an array of panel names and palette ids")?;
++            let mut order: Vec<String> = Vec::new();
++            for entry in list {
++                let Some(text) = entry.as_str() else { continue };
++                let id = text.trim();
++                // Unknown, hidden or repeated ids are dropped instead of failing the whole profile.
++                if crate::ribbon::is_panel_id(id) && !order.iter().any(|kept| kept == id) {
++                    order.push(id.to_string());
 +                }
-+                map.insert(panel.clone(), commands);
 +            }
-+            // Unknown panels or command ids are dropped instead of failing the whole profile.
-+            c.ribbon_button_order = Some(crate::ribbon::sanitize_order(&map));
-+        }
-+        "classicToolbarOrder" => {
-+            let list = v.as_array().ok_or("classicToolbarOrder must be an array of two rows of command ids")?;
-+            let mut rows: Vec<Vec<String>> = Vec::new();
-+            for row in list.iter().take(2) {
-+                let entries = row.as_array().ok_or("classicToolbarOrder rows must be arrays of command ids")?;
-+                let mut ids: Vec<String> = Vec::new();
-+                for entry in entries {
-+                    if let Some(text) = entry.as_str() {
-+                        ids.push(text.trim().to_string());
-+                    }
-+                }
-+                rows.push(ids);
-+            }
-+            // Unknown command ids are dropped instead of failing the whole profile.
-+            c.classic_toolbar_order = Some(crate::classic::sanitize_order(&rows));
++            c.ribbon_panel_order = Some(order);
 +        }
          "systemTitleBar" => c.system_title_bar = Some(v.as_bool().ok_or("systemTitleBar must be true or false")?),
          "historyLines" => {
              let n = v.as_u64().filter(|n| *n <= crate::cmdline::MAX_LINES as u64).ok_or("historyLines must be a whole number from 0 to 12")?;
-@@ -333,6 +387,10 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
+@@ -333,6 +366,9 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
      m.insert("interfaceLanguage".into(), json!(app.ui.interface_language.code()));
      m.insert("saveFormat".into(), json!(app.ui.save_format.as_str()));
      m.insert("systemCursor".into(), json!(app.ui.system_cursor));
 +    m.insert("showRibbon".into(), json!(app.ui.show_ribbon));
 +    m.insert("ribbonDockedPanels".into(), json!(app.ui.ribbon_docked_panels));
-+    m.insert("ribbonButtonOrder".into(), json!(app.ui.ribbon_button_order));
-+    m.insert("classicToolbarOrder".into(), json!(app.ui.classic_toolbar_order));
++    m.insert("ribbonPanelOrder".into(), json!(app.ui.ribbon_panel_order));
      m.insert("systemTitleBar".into(), json!(app.ui.system_title_bar));
      m.insert("historyLines".into(), json!(app.ui.history_lines));
      m.insert("modelBackground".into(), color_json(o.model_background));
-@@ -393,6 +451,18 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
+@@ -393,6 +429,15 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
      if let Some(b) = ui.system_cursor {
          app.ui.system_cursor = b;
      }
@@ -1439,38 +1240,33 @@ index 9005421..e59c0a3 100644
 +    if let Some(items) = ui.ribbon_docked_panels.as_ref() {
 +        app.ui.ribbon_docked_panels = items.clone();
 +    }
-+    if let Some(order) = ui.ribbon_button_order.as_ref() {
-+        app.ui.ribbon_button_order = order.clone();
-+    }
-+    if let Some(rows) = ui.classic_toolbar_order.as_ref() {
-+        app.ui.classic_toolbar_order = rows.clone();
++    if let Some(order) = ui.ribbon_panel_order.as_ref() {
++        app.ui.ribbon_panel_order = order.clone();
 +    }
      if let Some(b) = ui.system_title_bar {
          app.ui.system_title_bar = b;
      }
-@@ -492,6 +562,10 @@ impl CadApp {
+@@ -492,6 +537,9 @@ impl CadApp {
              "sysvars": cadcraft_engine::cmd::options::profile(&self.session),
              "aliases": cadcraft_engine::cmd::file::alias_profile(),
              "systemCursor": self.ui.system_cursor,
 +            "showRibbon": self.ui.show_ribbon,
 +            "ribbonDockedPanels": self.ui.ribbon_docked_panels,
-+            "ribbonButtonOrder": self.ui.ribbon_button_order,
-+            "classicToolbarOrder": self.ui.classic_toolbar_order,
++            "ribbonPanelOrder": self.ui.ribbon_panel_order,
              "modelBackground": color_json(self.options.model_background),
              "paperBackground": color_json(self.options.paper_background),
              "selectionColor": color_json(self.options.selection_color),
-@@ -525,6 +599,10 @@ impl CadApp {
+@@ -525,6 +573,9 @@ impl CadApp {
          let mut c = UiChanges::default();
          for key in [
              "systemCursor",
 +            "showRibbon",
 +            "ribbonDockedPanels",
-+            "ribbonButtonOrder",
-+            "classicToolbarOrder",
++            "ribbonPanelOrder",
              "modelBackground",
              "paperBackground",
              "selectionColor",
-@@ -564,6 +642,18 @@ impl CadApp {
+@@ -564,6 +615,15 @@ impl CadApp {
          if let Some(n) = c.interface_scale {
              self.options.interface_scale = n;
          }
@@ -1480,11 +1276,8 @@ index 9005421..e59c0a3 100644
 +        if let Some(items) = c.ribbon_docked_panels {
 +            self.ui.ribbon_docked_panels = items;
 +        }
-+        if let Some(order) = c.ribbon_button_order {
-+            self.ui.ribbon_button_order = order;
-+        }
-+        if let Some(rows) = c.classic_toolbar_order {
-+            self.ui.classic_toolbar_order = rows;
++        if let Some(order) = c.ribbon_panel_order {
++            self.ui.ribbon_panel_order = order;
 +        }
          if let Some(b) = c.check_updates_at_start {
              self.options.check_updates_at_start = b;
@@ -1901,10 +1694,10 @@ index 6605d60..64fd050 100644
      let mut out = None;
 diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
 new file mode 100644
-index 0000000..d6f68a0
+index 0000000..a08a30d
 --- /dev/null
 +++ b/crates/ui-egui/src/ribbon.rs
-@@ -0,0 +1,755 @@
+@@ -0,0 +1,626 @@
 +//! The Ribbon: a tabbed command bar under the menu bar, as Windows drafting users know it
 +//! (`UiState::show_ribbon`, on by default — ArtCraft Android build; Options ▸ Display or
 +//! `ui.set {"showRibbon": false}` switches to the AutoCAD 2008 Classic style). Its built-in panels
@@ -1913,17 +1706,16 @@ index 0000000..d6f68a0
 +//! Palette windows (Layers, Properties, Blocks, External References) dock into the Ribbon: drag a
 +//! floating palette window's title bar (or a palette tab) onto the Ribbon and the window closes;
 +//! the palette itself is drawn as a panel of the Ribbon, with its own tools and controls
-+//! ([`UiState::ribbon_docked_panels`], saved in `profile.json` as `ribbonDockedPanels`). Drag a
-+//! docked panel left or right to reorder it, and drag it out of the Ribbon (or press its ×) to
-+//! float it again.
++//! ([`UiState::ribbon_docked_panels`], saved in `profile.json` as `ribbonDockedPanels`).
 +//!
-+//! The Home tab's tool buttons (large and small alike) can be dragged onto one another: a vertical
-+//! line at the left or right half of the button under the pointer shows where the dragged button
-+//! would land (in the same panel or another one) and releasing there moves it to that place,
-+//! pushing the buttons behind it along (`UiState::ribbon_button_order`, saved in `profile.json` as
-+//! `ribbonButtonOrder`).
-+
-+use std::collections::BTreeMap;
++//! Every panel of the Home tab — the built-in Draw, Modify, Annotation, Layers, Block and
++//! Properties panels and the docked palettes alike — can be dragged to a new place: grab a panel
++//! by its name label at the bottom (a docked palette by its body as well) and drag it left or
++//! right. A vertical accent line at the left or right half of the panel under the pointer shows
++//! where it would land; releasing there moves the panel into that place and pushes the panels
++//! behind it along ([`UiState::ribbon_panel_order`], saved in `profile.json` as
++//! `ribbonPanelOrder`). Dragging a docked palette out of the Ribbon (or pressing its ×) floats it
++//! as a window again; a built-in panel released outside the Ribbon stays where it was.
 +
 +use egui::{Rect, Sense, Stroke, pos2, vec2};
 +
@@ -1948,29 +1740,16 @@ index 0000000..d6f68a0
 +    DOCKABLE.iter().copied().find(|panel| panel.id() == id)
 +}
 +
-+/// The drag-and-drop payload of a Ribbon palette panel being carried left or right (to reorder the
-+/// docked panels) or out of the Ribbon (to float the palette again).
-+#[derive(Clone, Debug)]
-+struct DockedDrag(String);
-+
-+/// The drag-and-drop payload of a Ribbon tool button being carried to a new place among the Home
-+/// tab's buttons.
-+#[derive(Clone, Debug)]
-+struct RibbonDrag(String);
-+
-+/// One Home button drawn this pass, as a place another button can be dropped on.
-+struct RibbonSlot {
-+    cmd: String,
-+    rect: Rect,
++/// Whether `id` names a Ribbon panel: a built-in Home panel name (`Draw`, `Modify`, `Annotation`,
++/// `Layers`, `Block`, `Properties`) or a dockable palette id.
++pub fn is_panel_id(id: &str) -> bool {
++    home().iter().any(|(name, _, _)| *name == id) || dockable_panel(id).is_some()
 +}
 +
-+/// A Home tab panel as drawn: its name, how many of its leading tools are large buttons (the
-+/// panel's own default large count) and its tools in the saved order.
-+struct RibbonPanel {
-+    name: String,
-+    large: usize,
-+    tools: Vec<Tool>,
-+}
++/// The drag-and-drop payload of a Ribbon panel being carried to a new place among the panels (or,
++/// for a docked palette, out of the Ribbon to float the palette again).
++#[derive(Clone, Debug)]
++struct PanelDrag(String);
 +
 +fn group(name: &str) -> (&'static [Tool], &'static [Tool]) {
 +    DRAFTING.iter().find(|(n, _, _)| *n == name).map_or((&[], &[]), |(_, large, small)| (large, small))
@@ -2008,135 +1787,33 @@ index 0000000..d6f68a0
 +    panels
 +}
 +
-+/// Every tool of the Home tab (large and small), by command id.
-+fn home_tools() -> Vec<Tool> {
-+    home().into_iter().flat_map(|(_, large, small)| large.into_iter().chain(small)).collect()
-+}
-+
-+/// How many tool buttons the Home tab has in all its panels.
-+pub fn home_tool_count() -> usize {
-+    home_tools().len()
-+}
-+
-+/// The Home tab's panels with the saved button order (`UiState::ribbon_button_order`) applied: each
-+/// panel's stored command ids come first in their stored order (a button moved to another panel
-+/// stays there), then its default tools that the saved order does not place. Unknown or repeated
-+/// ids are dropped, so a saved profile always yields every Home tool exactly once.
-+fn resolved_panels(saved: &BTreeMap<String, Vec<String>>) -> Vec<RibbonPanel> {
-+    let defaults = home();
-+    let tools = home_tools();
-+    let mut used: Vec<String> = Vec::new();
-+    let mut panels: Vec<RibbonPanel> =
-+        defaults.iter().map(|(name, large, _)| RibbonPanel { name: (*name).to_string(), large: large.len(), tools: Vec::new() }).collect();
-+    for (i, (name, _, _)) in defaults.iter().enumerate() {
-+        for id in saved.get(*name).into_iter().flatten() {
-+            if let Some(tool) = tools.iter().find(|(_, cmd, _)| cmd == id) {
-+                if !used.contains(id) {
-+                    used.push(id.clone());
-+                    panels[i].tools.push(*tool);
-+                }
-+            }
++/// The Ribbon panels shown this pass, left to right, with the saved `ribbonPanelOrder` applied:
++/// the built-in panel names and the docked palette ids it names that are shown come first in its
++/// order, then the panels it does not name in their default order (built-in panels in the Home
++/// tab's order, then the docked palettes in `ribbon_docked_panels` order). Ids of panels not shown
++/// this pass (a hidden built-in panel, an undocked palette) and unknown or repeated ids are
++/// dropped, so a saved profile always yields every shown panel exactly once.
++pub fn resolved_panel_order(saved: &[String], docked: &[Panel]) -> Vec<String> {
++    let builtin = shown_builtin(docked);
++    let builtin_ids: Vec<&str> = builtin.iter().map(|(name, _, _)| *name).collect();
++    let docked_ids: Vec<&str> = docked.iter().map(|panel| panel.id()).collect();
++    let shown = |id: &str| builtin_ids.contains(&id) || docked_ids.contains(&id);
++    let mut order: Vec<String> = Vec::new();
++    for id in saved {
++        if shown(id) && !order.iter().any(|kept| kept == id) {
++            order.push(id.clone());
 +        }
 +    }
-+    for (i, (_, large, small)) in defaults.iter().enumerate() {
-+        for tool in large.iter().chain(small.iter()) {
-+            let (_, cmd, _) = *tool;
-+            if !used.iter().any(|u| u == cmd) {
-+                used.push(cmd.to_string());
-+                panels[i].tools.push(*tool);
-+            }
++    for id in builtin_ids.iter().chain(docked_ids.iter()) {
++        if !order.iter().any(|kept| kept == id) {
++            order.push((*id).to_string());
 +        }
 +    }
-+    panels
++    order
 +}
 +
-+/// Keep only Home tab panel names, each holding Home tab command ids, each id listed once across
-+/// all panels (from a saved `ribbonButtonOrder`). Unknown names and ids are dropped instead of
-+/// failing the whole profile.
-+pub(crate) fn sanitize_order(map: &BTreeMap<String, Vec<String>>) -> BTreeMap<String, Vec<String>> {
-+    let defaults = home();
-+    let tools = home_tools();
-+    let mut used: Vec<String> = Vec::new();
-+    let mut out = BTreeMap::new();
-+    for (name, ids) in map {
-+        if !defaults.iter().any(|(n, _, _)| *n == name.as_str()) {
-+            continue;
-+        }
-+        let mut kept = Vec::new();
-+        for id in ids {
-+            if tools.iter().any(|(_, cmd, _)| cmd == id) && !used.contains(id) {
-+                used.push(id.clone());
-+                kept.push(id.clone());
-+            }
-+        }
-+        if !kept.is_empty() {
-+            out.insert(name.clone(), kept);
-+        }
-+    }
-+    out
-+}
-+
-+/// Where the tool `cmd` sits among the Home panels: (panel index, index in the panel's tools).
-+fn find_button(panels: &[RibbonPanel], cmd: &str) -> Option<(usize, usize)> {
-+    panels.iter().enumerate().find_map(|(p, panel)| panel.tools.iter().position(|(_, c, _)| *c == cmd).map(|i| (p, i)))
-+}
-+
-+/// Move the button `drag` out of its panel and insert it before (`after` false) or after (`after`
-+/// true) the button `target`, in the target's panel — so a button can also move from one Home
-+/// panel to another. Buttons behind the new place shift along. False when the drop would leave
-+/// `drag` where it already is, or either id is not a Home button.
-+fn insert_button(panels: &mut [RibbonPanel], drag: &str, target: &str, after: bool) -> bool {
-+    if drag == target {
-+        return false;
-+    }
-+    let (Some((from_panel, from_idx)), Some((to_panel, to_idx))) = (find_button(panels, drag), find_button(panels, target)) else {
-+        return false;
-+    };
-+    let mut at = if after { to_idx + 1 } else { to_idx };
-+    if from_panel == to_panel && from_idx < at {
-+        at -= 1;
-+    }
-+    if from_panel == to_panel && at == from_idx {
-+        return false;
-+    }
-+    let tool = panels[from_panel].tools.remove(from_idx);
-+    let dest = &mut panels[to_panel].tools;
-+    let at = at.min(dest.len());
-+    dest.insert(at, tool);
-+    true
-+}
-+
-+/// The Home panels' buttons as the saved `ribbonButtonOrder` (panel name to command ids).
-+fn saved_order(panels: &[RibbonPanel]) -> BTreeMap<String, Vec<String>> {
-+    panels.iter().map(|p| (p.name.clone(), p.tools.iter().map(|(_, cmd, _)| (*cmd).to_string()).collect())).collect()
-+}
-+
-+/// A Home button that can be dragged onto another one to move between the Ribbon's places.
-+fn ribbon_button(ui: &mut egui::Ui, icon: Icon, cmd: &'static str, tip: &'static str, size: f32, slots: &mut Vec<RibbonSlot>, clicked: &mut Option<String>) {
-+    ui.add_enabled_ui(crate::palettes::command_known(cmd), |ui| {
-+        // A mouse drag picks the button up at once; on a touch screen it is a press-and-hold
-+        // (see `icons::drag_sense`), so swiping across the Ribbon still scrolls it.
-+        let resp = icons::drag_button(ui, icon, size, tip, icons::drag_sense(ui));
-+        if resp.long_touched()
-+            || resp.drag_started()
-+            || (resp.dragged() && !egui::DragAndDrop::has_payload_of_type::<RibbonDrag>(ui.ctx()))
-+        {
-+            egui::DragAndDrop::set_payload(ui.ctx(), RibbonDrag(cmd.to_string()));
-+        }
-+        if resp.clicked() {
-+            *clicked = Some(cmd.to_string());
-+        }
-+        slots.push(RibbonSlot { cmd: cmd.to_string(), rect: resp.rect });
-+    });
-+}
-+
-+/// The dockable ids in display order and the unknown stored ids kept after them.
-+fn docked_split(stored: &[String]) -> (Vec<String>, Vec<String>) {
-+    stored.iter().cloned().partition(|id| dockable_panel(id).is_some())
-+}
-+
-+/// Where a drop at `x` goes among the Ribbon's docked palette panels: the index of the first panel
-+/// whose middle is right of `x` (left half before it, right half after it), else the end.
++/// Where a drop at `x` goes among the Ribbon's panels: the index of the first panel whose middle
++/// is right of `x` (left half before it, right half after it), else the end.
 +fn insertion_index(rects: &[(String, Rect)], x: f32) -> usize {
 +    for (i, (_, rect)) in rects.iter().enumerate() {
 +        if x < rect.center().x {
@@ -2146,20 +1823,22 @@ index 0000000..d6f68a0
 +    rects.len()
 +}
 +
-+/// Move `id` to `target` (an index among the displayed docked panels, before the panel there or at
-+/// the end). Unknown stored ids stay after the known ones.
-+fn docked_reordered(stored: &[String], id: &str, target: usize) -> Option<Vec<String>> {
-+    let (displayed, unknown) = docked_split(stored);
-+    let from = displayed.iter().position(|kept| kept == id)?;
-+    let mut target = target.min(displayed.len());
-+    let mut order = displayed;
-+    order.remove(from);
++/// Move the panel `id` to `target` (an index among the shown panels `order`: before the panel
++/// there, or at the end). `None` when `id` is not in `order` or the move would leave the panels
++/// where they already are.
++pub fn reordered_panels(order: &[String], id: &str, target: usize) -> Option<Vec<String>> {
++    let from = order.iter().position(|kept| kept == id)?;
++    let mut next = order.to_vec();
++    let mut target = target.min(next.len());
++    next.remove(from);
 +    if target > from {
 +        target -= 1;
 +    }
-+    order.insert(target.min(order.len()), id.to_string());
-+    order.extend(unknown);
-+    Some(order)
++    if target == from {
++        return None;
++    }
++    next.insert(target.min(next.len()), id.to_string());
++    Some(next)
 +}
 +
 +const TAB_H: f32 = 20.0;
@@ -2181,18 +1860,30 @@ index 0000000..d6f68a0
 +    }
 +}
 +
++/// A built-in panel of the Home tab: its name, how many of its leading tools are large buttons
++/// (the panel's own default large count) and its tools.
++struct BuiltinPanel {
++    name: String,
++    large: usize,
++    tools: Vec<Tool>,
++}
++
++/// The built-in Home panels as drawn: `home()` tool lists, each carrying its default large count.
++fn builtin_panels(docked: &[Panel]) -> Vec<BuiltinPanel> {
++    shown_builtin(docked).into_iter().map(|(name, large, small)| BuiltinPanel { name: name.to_string(), large: large.len(), tools: large.into_iter().chain(small).collect() }).collect()
++}
++
 +/// Draw the ribbon as a top panel; a click starts the tool like a Tool Sets button.
 +pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
 +    let t = Tokens::get();
 +    let docked: Vec<Panel> = app.ui.ribbon_docked_panels.iter().filter_map(|id| dockable_panel(id)).collect();
++    let builtin = builtin_panels(&docked);
++    let order = resolved_panel_order(&app.ui.ribbon_panel_order, &docked);
 +    let mut clicked: Option<String> = None;
 +    let mut undock: Option<Panel> = None;
 +    let mut reorder: Option<(String, usize)> = None;
 +    let mut drag_out: Option<(String, egui::Pos2)> = None;
-+    let mut docked_rects: Vec<(String, Rect)> = Vec::new();
-+    let panels = resolved_panels(&app.ui.ribbon_button_order);
-+    let shown: Vec<String> = shown_builtin(&docked).into_iter().map(|(name, _, _)| name.to_string()).collect();
-+    let mut slots: Vec<RibbonSlot> = Vec::new();
++    let mut rects: Vec<(String, Rect)> = Vec::new();
 +    egui::Panel::top("cc_ribbon").exact_size(TAB_H + BODY_H + LABEL_H).frame(egui::Frame::NONE.fill(t.panel)).show(ui, |ui| {
 +        let r = ui.max_rect();
 +        app.ui.ribbon_rect = Some(r);
@@ -2222,107 +1913,131 @@ index 0000000..d6f68a0
 +            egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
 +                ui.horizontal(|ui| {
 +                    ui.spacing_mut().item_spacing = vec2(2.0, 1.0);
-+                    for panel in panels.iter().filter(|p| shown.iter().any(|n| n == &p.name)) {
-+                        let name = panel.name.as_str();
-+                        ui.add_space(6.0);
-+                        ui.vertical(|ui| {
-+                            ui.add_space(2.0);
-+                            ui.horizontal(|ui| {
-+                                // Every panel name sits on one line, however few tools the panel has.
-+                                ui.set_min_height(SMALL * 3.0);
-+                                let (large, small) = panel.tools.split_at(panel.large.min(panel.tools.len()));
-+                                for (icon, cmd, tip) in large {
-+                                    ribbon_button(ui, *icon, cmd, tip, LARGE, &mut slots, &mut clicked);
++                    for id in &order {
++                        if let Some(panel) = builtin.iter().find(|panel| panel.name == *id) {
++                            // A built-in panel: its buttons are plain click buttons, and the name
++                            // label along its bottom is the handle that drags the panel to a new
++                            // place among the Ribbon's panels.
++                            let name = panel.name.as_str();
++                            ui.add_space(6.0);
++                            let resp = ui.vertical(|ui| {
++                                ui.add_space(2.0);
++                                ui.horizontal(|ui| {
++                                    // Every panel name sits on one line, however few tools the panel has.
++                                    ui.set_min_height(SMALL * 3.0);
++                                    let (large, small) = panel.tools.split_at(panel.large.min(panel.tools.len()));
++                                    for (icon, cmd, tip) in large {
++                                        ui.add_enabled_ui(crate::palettes::command_known(cmd), |ui| {
++                                            if icons::button(ui, *icon, LARGE, tip, false).clicked() {
++                                                clicked = Some(cmd.to_string());
++                                            }
++                                        });
++                                    }
++                                    for column in small.chunks(3) {
++                                        ui.vertical(|ui| {
++                                            for (icon, cmd, tip) in column {
++                                                ui.add_enabled_ui(crate::palettes::command_known(cmd), |ui| {
++                                                    if icons::button(ui, *icon, SMALL, tip, false).clicked() {
++                                                        clicked = Some(cmd.to_string());
++                                                    }
++                                                });
++                                            }
++                                        });
++                                    }
++                                });
++                                let (lr, lresp) = ui.allocate_exact_size(vec2(ui.min_rect().width(), LABEL_H), Sense::click_and_drag());
++                                ui.painter().text(
++                                    lr.center(),
++                                    egui::Align2::CENTER_CENTER,
++                                    crate::i18n::t(name),
++                                    egui::FontId::proportional(11.5),
++                                    t.text_dim,
++                                );
++                                if lresp.drag_started() || (lresp.dragged() && !egui::DragAndDrop::has_payload_of_type::<PanelDrag>(ui.ctx())) {
++                                    egui::DragAndDrop::set_payload(ui.ctx(), PanelDrag(name.to_string()));
 +                                }
-+                                for column in small.chunks(3) {
-+                                    ui.vertical(|ui| {
-+                                        for (icon, cmd, tip) in column {
-+                                            ribbon_button(ui, *icon, cmd, tip, SMALL, &mut slots, &mut clicked);
-+                                        }
-+                                    });
-+                                }
++                                icons::describe_control(ui, &lresp, &format!("{name} panel"), None, false);
++                                let _ = lresp.on_hover_text(crate::tl!("Drag to reorder"));
 +                            });
-+                            let (lr, _) = ui.allocate_exact_size(vec2(ui.min_rect().width(), LABEL_H), Sense::hover());
++                            rects.push((name.to_string(), resp.response.rect));
++                            ui.add_space(6.0);
++                            let (sr, _) = ui.allocate_exact_size(vec2(1.0, BODY_H + LABEL_H), Sense::hover());
++                            ui.painter().vline(sr.center().x, sr.y_range(), Stroke::new(1.0, t.border));
++                        } else if let Some(panel) = dockable_panel(id) {
++                            // A palette docked into the Ribbon: the palette's own compact content;
++                            // × or dragging it out floats it again, and dragging it (by its body or
++                            // its name label) left or right moves it among the Ribbon's panels.
++                            ui.add_space(6.0);
++                            let pid = panel.id();
++                            let w = docked_width(panel);
++                            let height = BODY_H + LABEL_H;
++                            let (rect, resp) = ui.allocate_exact_size(vec2(w, height), Sense::click_and_drag());
++                            let fill = if resp.dragged() {
++                                t.tab_active
++                            } else if resp.hovered() {
++                                t.control_hover.gamma_multiply(0.3)
++                            } else {
++                                t.panel
++                            };
++                            ui.painter().rect_filled(rect, 3.0, fill);
++                            if resp.dragged() || resp.hovered() {
++                                ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
++                            }
++                            if resp.drag_started() || (resp.dragged() && !egui::DragAndDrop::has_payload_of_type::<PanelDrag>(ui.ctx())) {
++                                egui::DragAndDrop::set_payload(ui.ctx(), PanelDrag(pid.to_string()));
++                            }
++                            let content = Rect::from_min_max(
++                                pos2(rect.left() + 4.0, rect.top() + 2.0),
++                                pos2(rect.right() - X_W, rect.top() + BODY_H - 1.0),
++                            );
++                            ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| docked_body(app, ui, panel, content.size()));
++                            // The × at the top right floats the palette as a window again.
++                            let xr = Rect::from_min_size(pos2(rect.right() - X_W + 1.0, rect.top() + 2.0), vec2(16.0, 16.0));
++                            let xresp = ui.interact(xr, ui.scope_id().with(("ribbon_float", pid)), Sense::click());
++                            let xcol = if xresp.hovered() { t.accent } else { t.text_dim };
++                            ui.painter().text(xr.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(15.0), xcol);
++                            icons::describe_control(ui, &xresp, "Float Palette", None, false);
++                            if xresp.on_hover_text(crate::tl!("Float Palette")).clicked() {
++                                undock = Some(panel);
++                            }
++                            let lr = Rect::from_min_max(pos2(rect.left(), rect.bottom() - LABEL_H), rect.max);
 +                            ui.painter().text(
 +                                lr.center(),
 +                                egui::Align2::CENTER_CENTER,
-+                                crate::i18n::t(name),
++                                crate::i18n::t(panel.label()),
 +                                egui::FontId::proportional(11.5),
 +                                t.text_dim,
 +                            );
-+                        });
-+                        ui.add_space(6.0);
-+                        let (sr, _) = ui.allocate_exact_size(vec2(1.0, BODY_H + LABEL_H), Sense::hover());
-+                        ui.painter().vline(sr.center().x, sr.y_range(), Stroke::new(1.0, t.border));
-+                    }
-+                    // The palettes docked into the Ribbon, in their saved order. Each panel shows
-+                    // the palette's own compact content; × or dragging it out floats it again, and
-+                    // dragging it left or right changes the order.
-+                    for panel in &docked {
-+                        ui.add_space(6.0);
-+                        let id = panel.id();
-+                        let w = docked_width(*panel);
-+                        let height = BODY_H + LABEL_H;
-+                        let (rect, resp) = ui.allocate_exact_size(vec2(w, height), Sense::click_and_drag());
-+                        let fill = if resp.dragged() {
-+                            t.tab_active
-+                        } else if resp.hovered() {
-+                            t.control_hover.gamma_multiply(0.3)
-+                        } else {
-+                            t.panel
-+                        };
-+                        ui.painter().rect_filled(rect, 3.0, fill);
-+                        if resp.dragged() || resp.hovered() {
-+                            ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
++                            let _ = resp.on_hover_text(crate::tl!("Drag to reorder · × floats the palette"));
++                            rects.push((pid.to_string(), rect));
++                            ui.add_space(6.0);
++                            let (sr, _) = ui.allocate_exact_size(vec2(1.0, height), Sense::hover());
++                            ui.painter().vline(sr.center().x, sr.y_range(), Stroke::new(1.0, t.border));
 +                        }
-+                        if resp.drag_started() || (resp.dragged() && !egui::DragAndDrop::has_payload_of_type::<DockedDrag>(ui.ctx())) {
-+                            egui::DragAndDrop::set_payload(ui.ctx(), DockedDrag(id.to_string()));
-+                        }
-+                        let content = Rect::from_min_max(
-+                            pos2(rect.left() + 4.0, rect.top() + 2.0),
-+                            pos2(rect.right() - X_W, rect.top() + BODY_H - 1.0),
-+                        );
-+                        ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| docked_body(app, ui, *panel, content.size()));
-+                        // The × at the top right floats the palette as a window again.
-+                        let xr = Rect::from_min_size(pos2(rect.right() - X_W + 1.0, rect.top() + 2.0), vec2(16.0, 16.0));
-+                        let xresp = ui.interact(xr, ui.scope_id().with(("ribbon_float", id)), Sense::click());
-+                        let xcol = if xresp.hovered() { t.accent } else { t.text_dim };
-+                        ui.painter().text(xr.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(15.0), xcol);
-+                        icons::describe_control(ui, &xresp, "Float Palette", None, false);
-+                        if xresp.on_hover_text(crate::tl!("Float Palette")).clicked() {
-+                            undock = Some(*panel);
-+                        }
-+                        let lr = Rect::from_min_max(pos2(rect.left(), rect.bottom() - LABEL_H), rect.max);
-+                        ui.painter().text(
-+                            lr.center(),
-+                            egui::Align2::CENTER_CENTER,
-+                            crate::i18n::t(panel.label()),
-+                            egui::FontId::proportional(11.5),
-+                            t.text_dim,
-+                        );
-+                        let _ = resp.on_hover_text(crate::tl!("Drag to reorder · × floats the palette"));
-+                        docked_rects.push((id.to_string(), rect));
-+                        ui.add_space(6.0);
-+                        let (sr, _) = ui.allocate_exact_size(vec2(1.0, height), Sense::hover());
-+                        ui.painter().vline(sr.center().x, sr.y_range(), Stroke::new(1.0, t.border));
 +                    }
 +                });
 +            });
 +        });
 +    });
-+    // A docked palette panel carried by the pointer: show where it would land among the docked
-+    // panels; dropping it inside the Ribbon reorders it, and dropping it outside floats the palette.
-+    if let Some(id) = egui::DragAndDrop::payload::<DockedDrag>(ui.ctx()).map(|drag| drag.0.clone()) {
++    // A Ribbon panel carried by the pointer: a vertical line at the left or right half of the
++    // panel under the pointer shows where it would land. Dropping it inside the Ribbon moves the
++    // panel to that place; dropping a docked palette outside the Ribbon floats the palette, and
++    // a built-in panel dropped outside stays where it was.
++    if let Some(id) = egui::DragAndDrop::payload::<PanelDrag>(ui.ctx()).map(|drag| drag.0.clone()) {
 +        let ptr = ui.ctx().pointer_interact_pos().or_else(|| ui.ctx().pointer_latest_pos());
 +        if let (Some(ptr), Some(r)) = (ptr, app.ui.ribbon_rect) {
 +            let fp = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("cc_ribbon_reorder")));
++            // The panel being carried wears an accent ring until it is dropped.
++            if let Some((_, rect)) = rects.iter().find(|(kept, _)| *kept == id) {
++                fp.rect_stroke(*rect, 3.0, Stroke::new(2.0, t.accent), egui::StrokeKind::Outside);
++            }
 +            if r.contains(ptr) {
-+                let at = insertion_index(&docked_rects, ptr.x);
-+                if !docked_rects.is_empty() {
-+                    let line_x = if at < docked_rects.len() {
-+                        docked_rects[at].1.left() - 2.0
++                let at = insertion_index(&rects, ptr.x);
++                if !rects.is_empty() {
++                    let line_x = if at < rects.len() {
++                        rects[at].1.left() - 2.0
 +                    } else {
-+                        docked_rects[docked_rects.len() - 1].1.right() + 2.0
++                        rects[rects.len() - 1].1.right() + 2.0
 +                    };
 +                    fp.vline(
 +                        line_x,
@@ -2342,55 +2057,28 @@ index 0000000..d6f68a0
 +                    egui::DragAndDrop::clear_payload(ui.ctx());
 +                }
 +            } else {
-+                fp.text(
-+                    pos2(ptr.x + 12.0, ptr.y + 14.0),
-+                    egui::Align2::LEFT_CENTER,
-+                    crate::tl!("Drop outside the Ribbon to float the palette"),
-+                    egui::FontId::proportional(12.0),
-+                    t.accent,
-+                );
++                if dockable_panel(&id).is_some() {
++                    fp.text(
++                        pos2(ptr.x + 12.0, ptr.y + 14.0),
++                        egui::Align2::LEFT_CENTER,
++                        crate::tl!("Drop outside the Ribbon to float the palette"),
++                        egui::FontId::proportional(12.0),
++                        t.accent,
++                    );
++                }
 +                if ui.ctx().input(|i| i.pointer.any_released()) {
-+                    drag_out = Some((id, ptr));
++                    if dockable_panel(&id).is_some() {
++                        drag_out = Some((id, ptr));
++                    }
 +                    egui::DragAndDrop::clear_payload(ui.ctx());
 +                }
 +            }
 +            ui.ctx().request_repaint();
 +        }
 +    }
-+    // A Home button carried by the pointer: a vertical line at the left or right half of the
-+    // button under it shows where the dragged button would land (in this panel or another one);
-+    // releasing there moves it, and releasing anywhere else leaves the order as it was.
-+    if let Some(drag) = egui::DragAndDrop::payload::<RibbonDrag>(ui.ctx()) {
-+        let ptr = ui.ctx().pointer_interact_pos().or_else(|| ui.ctx().pointer_latest_pos());
-+        if let Some(ptr) = ptr {
-+            let fp = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("cc_ribbon_button_insert")));
-+            // The button being carried wears an accent ring until it is dropped.
-+            if let Some(src) = slots.iter().find(|s| s.cmd == drag.0) {
-+                fp.rect_stroke(src.rect, 4.0, Stroke::new(2.0, t.accent), egui::StrokeKind::Outside);
-+            }
-+            let target = slots.iter().find(|s| s.rect.contains(ptr) && s.cmd != drag.0);
-+            if let Some(slot) = target {
-+                let after = ptr.x >= slot.rect.center().x;
-+                let x = if after { slot.rect.right() + 1.0 } else { slot.rect.left() - 1.0 };
-+                fp.vline(x, egui::Rangef::new(slot.rect.top() - 3.0, slot.rect.bottom() + 3.0), Stroke::new(3.0, t.accent));
-+            }
-+            if ui.ctx().input(|i| i.pointer.any_released()) {
-+                if let Some(slot) = target {
-+                    let after = ptr.x >= slot.rect.center().x;
-+                    let mut order = resolved_panels(&app.ui.ribbon_button_order);
-+                    if insert_button(&mut order, &drag.0, &slot.cmd, after) {
-+                        app.ui.ribbon_button_order = saved_order(&order);
-+                    }
-+                }
-+                egui::DragAndDrop::clear_payload(ui.ctx());
-+            }
-+            ui.ctx().request_repaint();
-+        }
-+    }
 +    if let Some((id, at)) = reorder {
-+        let stored = app.ui.ribbon_docked_panels.clone();
-+        if let Some(order) = docked_reordered(&stored, &id, at) {
-+            app.ui.ribbon_docked_panels = order;
++        if let Some(order) = reordered_panels(&order, &id, at) {
++            app.ui.ribbon_panel_order = order;
 +        }
 +    }
 +    if let Some(panel) = undock {
@@ -2451,9 +2139,11 @@ index 0000000..d6f68a0
 +    fn the_ribbon_is_on_by_default() {
 +        assert!(crate::UiState::default().show_ribbon);
 +        assert!(crate::UiState::default().ribbon_docked_panels.is_empty());
++        assert!(crate::UiState::default().ribbon_panel_order.is_empty());
 +        let saved: crate::UiState = serde_json::from_value(serde_json::json!({})).unwrap();
 +        assert!(saved.show_ribbon, "older saved UI state has no field and keeps the ribbon on");
 +        assert!(saved.ribbon_docked_panels.is_empty());
++        assert!(saved.ribbon_panel_order.is_empty());
 +    }
 +
 +    #[test]
@@ -2500,13 +2190,17 @@ index 0000000..d6f68a0
 +        assert_eq!(dockable_panel("canvas"), None);
 +        assert_eq!(dockable_panel("quickCalc"), None);
 +        assert_eq!(dockable_panel("made.up"), None);
++        // A Ribbon panel id is a built-in Home panel name or a dockable palette id.
++        assert!(is_panel_id("Draw") && is_panel_id("Properties"));
++        assert!(is_panel_id("layers") && is_panel_id("externalReferences"));
++        assert!(!is_panel_id("toolSets") && !is_panel_id("made.up"));
 +    }
 +
 +    #[test]
 +    fn ribbon_drop_indexes_follow_the_panel_middle() {
 +        let rects = vec![
-+            ("layers".to_string(), Rect::from_min_size(pos2(100.0, 0.0), vec2(60.0, 40.0))),
-+            ("properties".to_string(), Rect::from_min_size(pos2(170.0, 0.0), vec2(60.0, 40.0))),
++            ("Draw".to_string(), Rect::from_min_size(pos2(100.0, 0.0), vec2(60.0, 40.0))),
++            ("Modify".to_string(), Rect::from_min_size(pos2(170.0, 0.0), vec2(60.0, 40.0))),
 +        ];
 +        assert_eq!(insertion_index(&rects, 90.0), 0);
 +        assert_eq!(insertion_index(&rects, 120.0), 0, "left half goes before");
@@ -2515,15 +2209,62 @@ index 0000000..d6f68a0
 +    }
 +
 +    #[test]
-+    fn reordering_docked_panels_follows_the_drop_position() {
-+        let stored: Vec<String> = ["layers", "properties", "blocks"].map(String::from).to_vec();
-+        assert_eq!(docked_reordered(&stored, "blocks", 0).unwrap(), ["blocks", "layers", "properties"]);
-+        assert_eq!(docked_reordered(&stored, "layers", 2).unwrap(), ["properties", "layers", "blocks"]);
-+        assert_eq!(docked_reordered(&stored, "layers", 3).unwrap(), ["properties", "blocks", "layers"]);
-+        assert_eq!(docked_reordered(&stored, "layers", 0).unwrap(), stored, "dropping on itself keeps the order");
-+        assert!(docked_reordered(&stored, "not.there", 0).is_none());
-+        let with_unknown: Vec<String> = ["layers", "stale", "blocks"].map(String::from).to_vec();
-+        assert_eq!(docked_reordered(&with_unknown, "blocks", 0).unwrap(), ["blocks", "layers", "stale"]);
++    fn the_default_panel_order_is_the_six_builtin_panels_then_the_docked_palettes() {
++        let order = resolved_panel_order(&[], &[]);
++        assert_eq!(order, ["Draw", "Modify", "Annotation", "Layers", "Block", "Properties"]);
++        let order = resolved_panel_order(&[], &[Panel::Layers, Panel::Blocks]);
++        assert_eq!(order, ["Draw", "Modify", "Annotation", "Block", "Properties", "layers", "blocks"]);
++    }
++
++    #[test]
++    fn a_saved_panel_order_keeps_its_places_and_drops_hidden_and_unknown_ids() {
++        let saved: Vec<String> = ["Blocks", "blocks", "Draw", "not.a.panel", "Draw", "Properties", "layers"].map(String::from).to_vec();
++        // blocks is docked (shown), layers is not (hidden), and the built-in Layers is hidden
++        // because its palette is docked.
++        let order = resolved_panel_order(&saved, &[Panel::Blocks, Panel::Layers]);
++        assert_eq!(order, ["blocks", "Draw", "Properties", "layers", "Modify", "Annotation", "Block"]);
++        // The docked palettes panel id `layers` and the built-in name `Layers` are different panels.
++        assert!(is_panel_id("Layers") && is_panel_id("layers") && "Layers" != "layers");
++    }
++
++    #[test]
++    fn reordering_panels_moves_the_dragged_panel_to_the_drop_place() {
++        let order: Vec<String> = ["Draw", "Modify", "Annotation", "Layers", "Block", "Properties"].map(String::from).to_vec();
++        let moved = reordered_panels(&order, "Block", 0).unwrap();
++        assert_eq!(moved, ["Block", "Draw", "Modify", "Annotation", "Layers", "Properties"]);
++        let moved = reordered_panels(&order, "Draw", 2).unwrap();
++        assert_eq!(moved, ["Modify", "Draw", "Annotation", "Layers", "Block", "Properties"]);
++        let moved = reordered_panels(&order, "Draw", 6).unwrap();
++        assert_eq!(moved, ["Modify", "Annotation", "Layers", "Block", "Properties", "Draw"]);
++        let moved = reordered_panels(&order, "Layers", 5).unwrap();
++        assert_eq!(moved, ["Draw", "Modify", "Annotation", "Block", "Layers", "Properties"]);
++        // Dropping a panel where it already is keeps the order.
++        assert!(reordered_panels(&order, "Layers", 3).is_none());
++        assert!(reordered_panels(&order, "Layers", 4).is_none(), "right after itself is the same place");
++        assert!(reordered_panels(&order, "Draw", 0).is_none());
++        assert!(reordered_panels(&order, "Draw", 1).is_none());
++        assert!(reordered_panels(&order, "not.there", 0).is_none());
++        assert_eq!(order.len(), 6, "the shown order is unchanged");
++    }
++
++    #[test]
++    fn the_panel_order_survives_the_profile_and_drops_unknown_ids() {
++        let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
++        let r = app
++            .run("options", serde_json::json!({"ribbonPanelOrder": ["Block", "not.a.panel", "Draw", 3, "Draw", "blocks", "toolSets"]}))
++            .unwrap();
++        assert_eq!(r["ribbonPanelOrder"], serde_json::json!(["Block", "Draw", "blocks"]));
++        assert_eq!(app.ui.ribbon_panel_order, vec!["Block".to_string(), "Draw".to_string(), "blocks".to_string()]);
++        let mut restarted = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
++        restarted.load_profile(&app.profile_json());
++        assert_eq!(restarted.ui.ribbon_panel_order, app.ui.ribbon_panel_order);
++        // The order is not tied to the Ribbon showing: the Classic style keeps it for the way back.
++        restarted.run("ui.style.classic", serde_json::Value::Null).unwrap();
++        assert!(!restarted.ui.show_ribbon);
++        assert_eq!(restarted.ui.ribbon_panel_order, app.ui.ribbon_panel_order);
++        restarted.run("ui.style.ribbon", serde_json::Value::Null).unwrap();
++        assert_eq!(restarted.ui.ribbon_panel_order, app.ui.ribbon_panel_order);
++        assert!(app.run("options", serde_json::json!({"ribbonPanelOrder": "Draw"})).is_err());
 +    }
 +
 +    #[test]
@@ -2581,83 +2322,6 @@ index 0000000..d6f68a0
 +        assert!(!restarted.ui.show_toolsets);
 +        assert!(restarted.ui.show_toolbar);
 +        assert!(!restarted.ui.show_palettes);
-+    }
-+
-+    #[test]
-+    fn a_ribbon_button_inserts_between_the_buttons_of_its_panel_or_another_one() {
-+        let mut panels = resolved_panels(&BTreeMap::new());
-+        let draw: Vec<&str> = panels[0].tools.iter().map(|(_, cmd, _)| *cmd).collect();
-+        assert_eq!(&draw[..5], &["line", "pline", "circle", "rectang", "arc"]);
-+        assert_eq!(panels[0].large, 4, "the Draw panel keeps its four large-button places");
-+        // Within the Draw panel: the first large button lands between the third and the fourth.
-+        assert!(insert_button(&mut panels, "line", "circle", true));
-+        let draw: Vec<&str> = panels[0].tools.iter().map(|(_, cmd, _)| *cmd).collect();
-+        assert_eq!(&draw[..5], &["pline", "circle", "line", "rectang", "arc"]);
-+        let count: usize = panels.iter().map(|p| p.tools.len()).sum();
-+        assert_eq!(count, home_tools().len(), "every Home tool is still shown once");
-+        // From another panel: Modify's large Move lands before Draw's Circle and leaves Modify.
-+        assert!(insert_button(&mut panels, "move", "circle", false));
-+        let draw: Vec<&str> = panels[0].tools.iter().map(|(_, cmd, _)| *cmd).collect();
-+        assert_eq!(&draw[..5], &["pline", "move", "circle", "line", "rectang"]);
-+        let modify = panels.iter().find(|p| p.name == "Modify").unwrap();
-+        assert!(!modify.tools.iter().any(|(_, cmd, _)| *cmd == "move"));
-+        assert_eq!(modify.tools.len(), 17, "Modify's small buttons are still there");
-+        // A small button dragged into the large places of another panel takes that place.
-+        assert!(insert_button(&mut panels, "arc", "pline", false));
-+        assert_eq!(panels[0].tools[0].1, "arc");
-+        // Dropping where the button already is changes nothing.
-+        assert!(!insert_button(&mut panels, "arc", "arc", false));
-+        assert!(!insert_button(&mut panels, "arc", "pline", false), "already just before pline");
-+        assert!(!insert_button(&mut panels, "pline", "arc", true), "already just after arc");
-+        assert!(!insert_button(&mut panels, "arc", "not.a.tool", false));
-+        // The moved order resolves back exactly as saved.
-+        let again = resolved_panels(&saved_order(&panels));
-+        for (a, b) in again.iter().zip(&panels) {
-+            let ids = |p: &RibbonPanel| p.tools.iter().map(|(_, cmd, _)| *cmd).collect::<Vec<_>>();
-+            assert_eq!(ids(a), ids(b), "{}", a.name);
-+        }
-+    }
-+
-+    #[test]
-+    fn a_saved_ribbon_button_order_drops_unknown_ids_and_unknown_panels() {
-+        let mut saved = BTreeMap::new();
-+        saved.insert("Draw".to_string(), vec!["move".to_string(), "not.a.tool".to_string(), "line".to_string(), "line".to_string()]);
-+        saved.insert("Nope".to_string(), vec!["circle".to_string()]);
-+        let clean = sanitize_order(&saved);
-+        assert_eq!(clean.len(), 1);
-+        assert_eq!(clean["Draw"], vec!["move".to_string(), "line".to_string()]);
-+        let panels = resolved_panels(&clean);
-+        let total: usize = panels.iter().map(|p| p.tools.len()).sum();
-+        assert_eq!(total, home_tools().len(), "every Home tool appears once");
-+        let mut all: Vec<&str> = panels.iter().flat_map(|p| p.tools.iter().map(|(_, cmd, _)| *cmd)).collect();
-+        let count = all.len();
-+        all.sort_unstable();
-+        all.dedup();
-+        assert_eq!(all.len(), count, "no tool appears twice");
-+        assert_eq!(panels[0].tools[0].1, "move", "the saved first button stays first in Draw");
-+    }
-+
-+    #[test]
-+    fn the_ribbon_and_classic_button_orders_survive_the_profile() {
-+        let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
-+        let r = app
-+            .run(
-+                "options",
-+                serde_json::json!({
-+                    "ribbonButtonOrder": {"Draw": ["move", "line", "not.a.tool", 3], "Nope": ["line"]},
-+                    "classicToolbarOrder": [["line", "not.a.tool"], ["new", "line"]],
-+                }),
-+            )
-+            .unwrap();
-+        assert_eq!(r["ribbonButtonOrder"]["Draw"], serde_json::json!(["move", "line"]));
-+        assert!(r["ribbonButtonOrder"].get("Nope").is_none());
-+        assert_eq!(r["classicToolbarOrder"], serde_json::json!([["line"], ["new"]]));
-+        let mut restarted = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
-+        restarted.load_profile(&app.profile_json());
-+        assert_eq!(restarted.ui.ribbon_button_order["Draw"], vec!["move".to_string(), "line".to_string()]);
-+        assert_eq!(restarted.ui.classic_toolbar_order, vec![vec!["line".to_string()], vec!["new".to_string()]]);
-+        assert!(app.run("options", serde_json::json!({"classicToolbarOrder": "line"})).is_err());
-+        assert!(app.run("options", serde_json::json!({"ribbonButtonOrder": ["line"]})).is_err());
 +    }
 +}
 diff --git a/crates/ui-egui/src/xrefs.rs b/crates/ui-egui/src/xrefs.rs
@@ -2728,12 +2392,48 @@ index 5a50e1d..d1de1e8 100644
  mod save_changed_on_disk;
  mod selection_cycling;
  mod shared_controls;
+diff --git a/crates/ui-egui/tests/it/options_right_click.rs b/crates/ui-egui/tests/it/options_right_click.rs
+index 3c95b7a..d49dfea 100644
+--- a/crates/ui-egui/tests/it/options_right_click.rs
++++ b/crates/ui-egui/tests/it/options_right_click.rs
+@@ -235,3 +235,31 @@ fn the_customization_window_sets_every_mode() {
+     assert!(h.query_by_label("Longer click duration:").is_none());
+     assert_eq!(h.state().ui.dialog.as_deref(), Some("options:preferences"));
+ }
++
++/// The AutoCAD Classic style opens the drawing's shortcut menu on a quick right-click (as the
++/// Ribbon style does) instead of repeating the last command; the Ribbon style still repeats it.
++#[test]
++fn the_classic_style_right_click_opens_the_shortcut_menu_instead_of_repeating_the_last_command() {
++    let ctx = egui::Context::default();
++    cadcraft_ui_egui::framework::install_headless(&ctx);
++
++    let mut classic = app();
++    classic.cmdline("circle 0,0 5");
++    assert!(!classic.session.prompting());
++    classic.set_interface_style(true);
++    assert!(!classic.ui.show_ribbon, "the Classic style is on");
++    frame(&mut classic, &ctx, Vec::new(), 0.0);
++    let text = right_click(&mut classic, &ctx, 0.1, 0.05);
++    assert!(!classic.session.prompting(), "the last command is not repeated: {}", classic.session.prompt_text());
++    assert!(text.contains("Repeat CIRCLE"), "the shortcut menu opens:\n{text}");
++    assert!(text.contains("Options"), "the menu carries its entries:\n{text}");
++
++    let ctx = egui::Context::default();
++    cadcraft_ui_egui::framework::install_headless(&ctx);
++    let mut ribbon = app();
++    ribbon.cmdline("circle 0,0 5");
++    assert!(ribbon.ui.show_ribbon, "the Ribbon style is on by default");
++    frame(&mut ribbon, &ctx, Vec::new(), 0.0);
++    right_click(&mut ribbon, &ctx, 0.1, 0.05);
++    assert!(ribbon.session.prompting(), "the Ribbon style keeps the quick right-click as Enter: {}", ribbon.session.prompt_text());
++}
 diff --git a/crates/ui-egui/tests/it/ribbon_home.rs b/crates/ui-egui/tests/it/ribbon_home.rs
 new file mode 100644
-index 0000000..4c7092c
+index 0000000..33b3f84
 --- /dev/null
 +++ b/crates/ui-egui/tests/it/ribbon_home.rs
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,180 @@
 +//! The Ribbon is on by default and palette panels dock into it (`ribbonDockedPanels`);
 +//! `showRibbon: false` switches to the AutoCAD 2008 Classic style with its small top toolbars.
 +//! The Home tab panels' buttons start the same commands as the Tool Sets (#306, #1492).
@@ -2763,24 +2463,6 @@ index 0000000..4c7092c
 +        );
 +    harness.run_steps(5);
 +    harness
-+}
-+
-+/// Drag the button labelled `from` onto the left (`after` false) or right (`after` true) half of
-+/// the button labelled `to`, the way a finger drags one icon onto another.
-+fn drag_icon(harness: &mut Harness<'static, CadApp>, from: &str, to: &str, after: bool) {
-+    let a = harness.get_by_role_and_label(Role::Button, from).rect().center();
-+    let b = harness.get_by_role_and_label(Role::Button, to).rect();
-+    let target = pos2(if after { b.right() - b.width() * 0.25 } else { b.left() + b.width() * 0.25 }, b.center().y);
-+    harness.drag_at(a);
-+    harness.run_steps(2);
-+    harness.hover_at(a + vec2(8.0, 0.0));
-+    harness.run_steps(2);
-+    harness.hover_at(b.center());
-+    harness.run_steps(2);
-+    harness.hover_at(target);
-+    harness.run_steps(2);
-+    harness.drop_at(target);
-+    harness.run_steps(4);
 +}
 +
 +#[test]
@@ -2859,8 +2541,27 @@ index 0000000..4c7092c
 +    assert_eq!(app.run("options", json!({"reset": true})).unwrap()["showRibbon"], json!(true));
 +}
 +
++/// Drag the panel `from` by its name label (the accessible "<name> panel" button along the
++/// panel's bottom) and release it just left (`after` false) or right (`after` true) of the middle
++/// of the panel `to`, the way a finger drags one panel onto another's edge.
++fn drag_panel(harness: &mut Harness<'static, CadApp>, from: &str, to: &str, after: bool) {
++    let a = harness.get_by_role_and_label(Role::Button, &format!("{from} panel")).rect().center();
++    let b = harness.get_by_role_and_label(Role::Button, &format!("{to} panel")).rect();
++    let target = pos2(if after { b.center().x + 8.0 } else { b.center().x - 8.0 }, b.center().y);
++    harness.hover_at(a);
++    harness.run_steps(1);
++    harness.drag_at(a);
++    harness.run_steps(1);
++    harness.hover_at(a + vec2(14.0, 0.0));
++    harness.run_steps(1);
++    harness.hover_at(target);
++    harness.run_steps(1);
++    harness.drop_at(target);
++    harness.run_steps(3);
++}
++
 +#[test]
-+fn the_classic_toolbar_icons_are_26dp_and_drag_into_a_new_place_on_either_row() {
++fn the_classic_toolbar_icons_are_26dp_in_two_rows_and_click_like_plain_buttons() {
 +    let mut harness = harness(false);
 +    let first = harness.get_by_role_and_label(Role::Button, "New Drawing").rect();
 +    assert_eq!(first.size(), vec2(26.0, 26.0), "the Classic icons and their touch targets are 26 dp square");
@@ -2868,46 +2569,32 @@ index 0000000..4c7092c
 +    assert_eq!(line.size(), vec2(26.0, 26.0));
 +    assert!(line.top() > first.bottom(), "the second row sits below the first");
 +    assert!(line.top() - first.top() >= 32.0, "a 32 dp row and its gap separate the rows");
-+    // Row 1 to row 2: New Drawing dropped just after Line (the right half of its button).
-+    drag_icon(&mut harness, "New Drawing", "Line", true);
-+    let rows = harness.state().ui.classic_toolbar_order.clone();
-+    assert_eq!(rows.len(), 2);
-+    assert_eq!(&rows[1][..2], &["line", "new"], "New Drawing moved between Line and Polyline on row 2");
-+    assert_eq!(rows[1][2], "pline");
-+    assert!(!rows[0].iter().any(|id| id == "new"), "New Drawing left row 1");
-+    assert_eq!(rows.iter().map(Vec::len).sum::<usize>(), 16 + 5 + 11 + 15 + 8, "every icon is still on the bars once");
-+    // Within row 1: Redo dropped just before Open (the left half of its button).
-+    drag_icon(&mut harness, "Redo", "Open", false);
-+    let rows = harness.state().ui.classic_toolbar_order.clone();
-+    assert_eq!(&rows[0][..2], &["redo", "open"]);
-+    // The order survives a restart through profile.json.
-+    let mut restarted = CadApp::new(Session::default(), Services::default());
-+    restarted.load_profile(&harness.state().profile_json());
-+    assert_eq!(restarted.ui.classic_toolbar_order, rows);
++    // The icons are plain click buttons again: a click starts the tool.
++    harness.get_by_role_and_label(Role::Button, "Line").click();
++    harness.run_steps(3);
++    assert_eq!(harness.state().session.running.as_ref().map(|r| r.id.as_str()), Some("line"));
 +}
 +
 +#[test]
-+fn dragging_a_ribbon_button_moves_it_between_buttons_and_survives_a_restart() {
++fn dragging_a_ribbon_panel_by_its_label_moves_it_and_survives_a_restart() {
 +    let mut harness = harness(true);
-+    // Within the Draw panel: Line dropped just after Circle (the right half of its button).
-+    drag_icon(&mut harness, "Line", "Circle", true);
-+    let order = harness.state().ui.ribbon_button_order.clone();
-+    assert_eq!(&order["Draw"][..4], &["pline", "circle", "line", "rectang"]);
-+    // Across panels: Copy (a small Modify button) dropped just before Rectangle (a large Draw one).
-+    drag_icon(&mut harness, "Copy", "Rectangle", false);
-+    let order = harness.state().ui.ribbon_button_order.clone();
-+    assert_eq!(&order["Draw"][..5], &["pline", "circle", "line", "copy", "rectang"]);
-+    assert!(!order["Modify"].iter().any(|id| id == "copy"), "Copy left the Modify panel");
-+    let total: usize = order.values().map(Vec::len).sum();
-+    assert_eq!(total, cadcraft_ui_egui::ribbon::home_tool_count(), "every Home button is still on the Ribbon once");
-+    // The order survives a restart through profile.json.
++    // Draw is the first panel; a drag of its name label to the right half of Modify puts it
++    // between Modify and Annotation and leaves every other panel in place.
++    drag_panel(&mut harness, "Draw", "Modify", true);
++    let order = harness.state().ui.ribbon_panel_order.clone();
++    assert_eq!(&order[..3], &["Modify", "Draw", "Annotation"], "{order:?}");
++    assert_eq!(order.len(), 6, "all six panels are still on the tab once: {order:?}");
++    // The buttons still work after the move: Polyline (a Draw panel button) starts PLINE.
++    harness.get_by_role_and_label(Role::Button, "Polyline").click();
++    harness.run_steps(3);
++    assert_eq!(harness.state().session.running.as_ref().map(|r| r.id.as_str()), Some("pline"));
++    harness.state_mut().session.input(cadcraft_engine::Input::Cancel).unwrap();
++    // The order survives a restart through profile.json and the Ribbon draws it again.
 +    let mut restarted = CadApp::new(Session::default(), Services::default());
 +    restarted.load_profile(&harness.state().profile_json());
-+    assert_eq!(restarted.ui.ribbon_button_order, order);
-+    // The Ribbon still draws the moved button after the restart.
-+    let mut app = restarted;
-+    app.ui.in_window_menu = false;
-+    app.integrated_titlebar = true;
++    assert_eq!(restarted.ui.ribbon_panel_order, order);
++    restarted.ui.in_window_menu = false;
++    restarted.integrated_titlebar = true;
 +    let mut again = Harness::builder()
 +        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
 +        .with_size(vec2(1400.0, 900.0))
@@ -2916,8 +2603,14 @@ index 0000000..4c7092c
 +                app.logic(&ui.ctx().clone());
 +                app.ui(ui);
 +            },
-+            app,
++            restarted,
 +        );
 +    again.run_steps(5);
-+    again.get_by_role_and_label(Role::Button, "Copy");
++    let modify = again.get_by_role_and_label(Role::Button, "Move").rect();
++    let draw = again.get_by_role_and_label(Role::Button, "Line").rect();
++    assert!(draw.center().x > modify.center().x, "after the restart Draw sits right of Modify");
++    // A panel dropped on its own place keeps the order.
++    let before = again.state().ui.ribbon_panel_order.clone();
++    drag_panel(&mut again, "Annotation", "Annotation", false);
++    assert_eq!(again.state().ui.ribbon_panel_order, before);
 +}
