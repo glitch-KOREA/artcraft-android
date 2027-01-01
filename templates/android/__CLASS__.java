@@ -1919,7 +1919,22 @@ public final class __CLASS__ extends NativeActivity {
         String clean = name.replace('\\', '/');
         int slash = clean.lastIndexOf('/');
         if (slash >= 0) clean = clean.substring(slash + 1);
-        clean = clean.replaceAll("[^A-Za-z0-9._() -]", "_").trim();
+        // Keep the letters and digits of every script (Korean, Chinese, Japanese, ...) and the
+        // ordinary punctuation of a file name. The earlier ASCII-only filter turned every Hangul
+        // name into underscores (`____.lsp`, `____ - 260910.dwg`). Only characters that cannot be
+        // part of a file name, and path/control separators, become `_`.
+        clean = java.text.Normalizer.normalize(clean, java.text.Normalizer.Form.NFC);
+        StringBuilder out = new StringBuilder(clean.length());
+        for (int i = 0; i < clean.length(); ) {
+            int cp = clean.codePointAt(i);
+            i += Character.charCount(cp);
+            boolean keep = Character.isLetterOrDigit(cp)
+                    || cp == '.' || cp == '_' || cp == '-' || cp == ' ' || cp == '(' || cp == ')'
+                    || cp == '[' || cp == ']' || cp == '+' || cp == '~' || cp == ',' || cp == '&'
+                    || cp == '\'' || cp == '#' || cp == '@';
+            out.appendCodePoint(keep ? cp : '_');
+        }
+        clean = out.toString().trim();
         if (clean.isEmpty() || clean.equals(".") || clean.equals("..")) return "untitled";
         return clean;
     }
