@@ -10,6 +10,292 @@ index 3b087dc..6451c29 100644
      }
  }
  
+diff --git a/crates/engine/src/select.rs b/crates/engine/src/select.rs
+index d09171c..6d2911d 100644
+--- a/crates/engine/src/select.rs
++++ b/crates/engine/src/select.rs
+@@ -234,11 +234,39 @@ pub fn entity_distance(d: &Drawing, e: &Entity, p: Vec2, tol: f64) -> f64 {
+ /// [`entity_distance`] through the layout viewport `view`: to what that viewport draws of the
+ /// entity ([`hit_polylines_in`]).
+ fn entity_distance_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, p: Vec2, tol: f64) -> f64 {
+-    let polys = hit_polylines_in(d, e, view, tol);
+-    let mut best = polys.iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min);
++    entity_distance_impl(d, e, view, p, tol, None)
++}
++
++/// [`entity_distance_in`] with `cache` keeping the expanded hit geometry of block references,
++/// dimensions, multileaders and hatches between picks (see [`HitCache`]). For a cached entity the
++/// distance is exact up to `4 * tol` (the aperture a pick gives `tol` for) and infinite beyond it,
++/// and a pick compares it only with that aperture.
++fn entity_distance_impl<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, p: Vec2, tol: f64, cache: Option<&mut HitCache>) -> f64 {
++    let cached = cache.filter(|_| caches_hit_geometry(e)).map(|c| c.entity_hit(d, e, view, tol));
++    let limit = tol * 4.0;
++    let (mut best, outlined) = match &cached {
++        Some(hit) => {
++            let best = hit
++                .polys
++                .iter()
++                .zip(&hit.poly_bounds)
++                .filter(|(_, b)| box_distance(b, p) <= limit)
++                .map(|(pl, _)| dist_to_polyline(pl, p))
++                .fold(f64::INFINITY, f64::min);
++            (best, Some((&hit.texts, &hit.text_bounds)))
++        }
++        None => {
++            let polys = hit_polylines_in(d, e, view, tol);
++            (polys.iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min), None)
++        }
++    };
+     let filled = matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Table(_))
+         || matches!(e.kind, EntityKind::Tolerance(_));
+-    if (filled && entity_bounds(d, e, 0).contains(p)) || in_blank_mtext(d, e, p) || in_text(d, e, view, p) {
++    let on_text = match outlined {
++        Some((texts, bounds)) => texts.iter().zip(bounds).any(|(o, b)| box_distance(b, p) <= limit && point_in_polygon(o, p)),
++        None => in_text(d, e, view, p),
++    };
++    if (filled && entity_bounds(d, e, 0).contains(p)) || in_blank_mtext(d, e, p) || on_text {
+         best = 0.0;
+     }
+     // A solid hatch fills its loops with odd parity under its island style, as it is drawn, not
+@@ -256,6 +284,97 @@ fn entity_distance_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<
+     best
+ }
+ 
++/// Whether `e`'s hit geometry is built by rendering a block or a hatch pattern, so expensive
++/// enough to keep between picks: a block reference, a dimension or multileader (drawn from its
++/// block), a hatch (its pattern strokes) or a record kept as read that draws a block.
++fn caches_hit_geometry(e: &Entity) -> bool {
++    matches!(e.kind, EntityKind::Insert(_) | EntityKind::Dimension(_) | EntityKind::MLeader(_) | EntityKind::Hatch(_))
++        || draws_a_block(e)
++}
++
++/// Distance from `p` to the box `b`: 0 inside it, otherwise the distance to its nearest point.
++fn box_distance(b: &Bounds2, p: Vec2) -> f64 {
++    if b.is_empty() {
++        return f64::INFINITY;
++    }
++    let dx = (b.min.x - p.x).max(p.x - b.max.x).max(0.0);
++    let dy = (b.min.y - p.y).max(p.y - b.max.y).max(0.0);
++    dx.hypot(dy)
++}
++
++/// Between picks, the expanded hit geometry of the entities whose hit polylines are built by
++/// rendering a block or a hatch pattern ([`caches_hit_geometry`]): moving the cursor over a block
++/// reference used to run `build_entities_in_viewport` for it, and shape its text, on every pick.
++///
++/// The caller names the drawing content it picks in with [`HitCache::set_doc_key`] (a hash of
++/// the document's uid, revision, pointer and font generation); when that changes every entry is
++/// dropped. An entry also records the entity handle, the tessellation tolerance and the layers
++/// frozen in the viewport the pick is made through, so a stale geometry is never returned.
++#[derive(Default)]
++pub struct HitCache {
++    doc_key: u64,
++    entries: Vec<HitCacheEntry>,
++}
++
++struct HitCacheEntry {
++    handle: Handle,
++    tol: u64,
++    frozen: Vec<String>,
++    hit: std::sync::Arc<EntityHit>,
++}
++
++/// One entity's hit geometry as [`entity_distance_impl`] reads it: the polylines of
++/// [`hit_polylines_in`] and the text boxes of [`text_outlines`], each with its own box so a pick
++/// in the empty room of a large block tests only the pieces near the cursor.
++#[derive(Default)]
++struct EntityHit {
++    polys: Vec<Vec<Vec2>>,
++    poly_bounds: Vec<Bounds2>,
++    texts: Vec<Vec<Vec2>>,
++    text_bounds: Vec<Bounds2>,
++}
++
++/// How many entities' hit geometry the cache keeps: the cursor moves between a few objects.
++const HIT_CACHE_SIZE: usize = 8;
++
++impl HitCache {
++    /// Start picking in drawing content `doc_key`: any other content drops the entries.
++    pub fn set_doc_key(&mut self, doc_key: u64) {
++        if self.doc_key != doc_key {
++            self.doc_key = doc_key;
++            self.entries.clear();
++        }
++    }
++
++    /// Drop every entry (a closed drawing).
++    pub fn clear(&mut self) {
++        self.entries.clear();
++    }
++
++    /// The hit geometry of `e`, built on a miss at `tol` in `view`'s frozen layers.
++    fn entity_hit<'a>(&mut self, d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, tol: f64) -> std::sync::Arc<EntityHit> {
++        let tol_bits = tol.to_bits();
++        let frozen = view.frozen();
++        if let Some(entry) = self.entries.iter().find(|x| x.handle == e.handle && x.tol == tol_bits && x.frozen.as_slice() == frozen) {
++            return std::sync::Arc::clone(&entry.hit);
++        }
++        let polys = hit_polylines_in(d, e, view, tol);
++        let texts = if matches!(e.kind, EntityKind::Dimension(_) | EntityKind::Insert(_) | EntityKind::MLeader(_)) {
++            text_outlines(d, e, view)
++        } else {
++            Vec::new()
++        };
++        let poly_bounds = polys.iter().map(|p| Bounds2::from_points(p.iter().copied())).collect();
++        let text_bounds = texts.iter().map(|p| Bounds2::from_points(p.iter().copied())).collect();
++        let hit = std::sync::Arc::new(EntityHit { polys, poly_bounds, texts, text_bounds });
++        if self.entries.len() >= HIT_CACHE_SIZE {
++            self.entries.remove(0);
++        }
++        self.entries.push(HitCacheEntry { handle: e.handle, tol: tol_bits, frozen: frozen.to_vec(), hit: std::sync::Arc::clone(&hit) });
++        hit
++    }
++}
++
+ /// Whether `p` is on the text of a dimension, multileader or block reference: inside the box
+ /// around its words, turned with the text, as plain text is hit anywhere inside its box. Their
+ /// other geometry is hit along its lines, so without this the cursor found the object only
+@@ -730,6 +849,22 @@ pub fn pick_in(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, aperture:
+     pick_with(d, space, &ix, frozen, p, aperture)
+ }
+ 
++/// [`pick_in`] keeping the expanded hit geometry of block references, dimensions, multileaders
++/// and hatches in `cache` between picks: for a cursor moving over a drawing, which picks at every
++/// pointer position. The caller sets `cache`'s document key ([`HitCache::set_doc_key`]) to the
++/// drawing content it picks in whenever that may have changed.
++pub fn pick_in_cached(
++    d: &Drawing,
++    space: &Space,
++    frozen: &[String],
++    p: Vec2,
++    aperture: f64,
++    cache: &mut HitCache,
++) -> Option<Handle> {
++    let ix = spatial::index(d, space);
++    pick_scanning_with(d, space, &ix, frozen, p, aperture, PICK_SORTED_MAX, PICK_TOP_SCAN, Some(cache))
++}
++
+ /// Candidates [`pick_with`] takes from the tree and sorts; with more, it reads the index topmost
+ /// first instead (see [`SpatialIndex::top_down`]).
+ const PICK_SORTED_MAX: usize = 1024;
+@@ -760,16 +895,33 @@ pub(crate) fn pick_scanning(
+     aperture: f64,
+     sorted_max: usize,
+     budget: usize,
++) -> Option<Handle> {
++    pick_scanning_with(d, space, ix, frozen, p, aperture, sorted_max, budget, None)
++}
++
++/// [`pick_scanning`] with `cache` holding the expensive hit geometry between picks.
++#[allow(clippy::too_many_arguments)]
++fn pick_scanning_with(
++    d: &Drawing,
++    space: &Space,
++    ix: &Option<std::sync::Arc<SpatialIndex>>,
++    frozen: &[String],
++    p: Vec2,
++    aperture: f64,
++    sorted_max: usize,
++    budget: usize,
++    cache: Option<&mut HitCache>,
+ ) -> Option<Handle> {
+     let probe = Bounds2::new(p, p).expand(aperture);
+     let query = probe.expand(aperture);
+     // One viewport's boxes serve every candidate, from whichever of the readings below asks.
+     let view = std::cell::RefCell::new(ViewportBounds::new(frozen));
++    let cache = std::cell::RefCell::new(cache);
+     let hit = |e: &Entity, known: Option<Bounds2>| {
+         let view = &mut *view.borrow_mut();
+         selectable(d, e, frozen)
+             && (is_infinite(e) || touch_box_in(d, e, known, view).expand(aperture).intersects(&probe))
+-            && entity_distance_in(d, e, view, p, aperture / 4.0) <= aperture
++            && entity_distance_impl(d, e, view, p, aperture / 4.0, cache.borrow_mut().as_deref_mut()) <= aperture
+     };
+     // Candidates come topmost first: the first within the aperture is the one.
+     let topmost = |ix: &SpatialIndex, cands: Vec<u32>, below: u32| {
+@@ -1858,3 +2010,82 @@ mod hatch_pattern_pick_tests {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod hit_cache_tests {
++    use super::*;
++    use cadcraft_doc::Common;
++    use cadcraft_geom::Vec3;
++
++    /// A block reference: two horizontal lines at block y = 0 and y = 5, placed at (30, 40) at
++    /// twice the size (world y = 40 and y = 50, x = 30..50).
++    fn block_drawing() -> (Drawing, Handle) {
++        let mut d = Drawing::new_metric();
++        let mut block = cadcraft_doc::Block::new("two lines");
++        for y in [0.0, 5.0] {
++            block.entities.push(Entity::new(
++                Handle(10 + y as u64),
++                EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(10.0, y, 0.0) }),
++            ));
++        }
++        d.blocks.insert(block.name.clone(), std::sync::Arc::new(block));
++        let insert = cadcraft_doc::Insert { block: "two lines".into(), insert: Vec3::new(30.0, 40.0, 0.0), scale: Vec3::new(2.0, 2.0, 1.0), ..Default::default() };
++        let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
++        (d, h)
++    }
++
++    #[test]
++    fn cached_pick_matches_uncached_pick_over_a_block() {
++        let (d, h) = block_drawing();
++        let mut cache = HitCache::default();
++        cache.set_doc_key(1);
++        for (x, y) in [(35.0, 40.0), (35.0, 50.0), (40.0, 45.0), (60.0, 40.0), (30.0, 40.0)] {
++            let p = Vec2::new(x, y);
++            let want = pick_in(&d, &Space::Model, &[], p, 1.5);
++            for _ in 0..3 {
++                assert_eq!(pick_in_cached(&d, &Space::Model, &[], p, 1.5, &mut cache), want, "at {p:?}");
++            }
++        }
++        assert_eq!(pick_in_cached(&d, &Space::Model, &[], Vec2::new(35.0, 40.0), 1.5, &mut cache), Some(h));
++        assert_eq!(pick_in_cached(&d, &Space::Model, &[], Vec2::new(40.0, 45.0), 1.5, &mut cache), None, "empty room in the block's box");
++    }
++
++    #[test]
++    fn cached_pick_keeps_one_geometry_per_entity_until_the_document_changes() {
++        let (d, _) = block_drawing();
++        let mut cache = HitCache::default();
++        cache.set_doc_key(1);
++        for _ in 0..3 {
++            let _ = pick_in_cached(&d, &Space::Model, &[], Vec2::new(35.0, 40.0), 1.5, &mut cache);
++        }
++        assert_eq!(cache.entries.len(), 1, "the same block geometry is reused while the content is the same");
++        // Another tolerance (a zoom) builds its own entry; another set of frozen layers too.
++        let _ = pick_in_cached(&d, &Space::Model, &[], Vec2::new(35.0, 40.0), 3.0, &mut cache);
++        assert_eq!(cache.entries.len(), 2);
++        let _ = pick_in_cached(&d, &Space::Model, &["Hidden".to_string()], Vec2::new(35.0, 40.0), 3.0, &mut cache);
++        assert_eq!(cache.entries.len(), 3);
++        // New drawing content drops what the old content built.
++        cache.set_doc_key(2);
++        assert_eq!(cache.entries.len(), 0);
++    }
++
++    #[test]
++    fn cached_pick_follows_block_edits_when_the_caller_sets_a_new_doc_key() {
++        let (mut d, h) = block_drawing();
++        let mut cache = HitCache::default();
++        cache.set_doc_key(1);
++        // Halfway between the two lines: empty room inside the block's box.
++        let gap = Vec2::new(40.0, 45.0);
++        assert_eq!(pick_in_cached(&d, &Space::Model, &[], gap, 1.5, &mut cache), None);
++        // A new line through the gap, at block y = 2.5 (world y = 45).
++        let block = std::sync::Arc::make_mut(d.blocks.get_mut("two lines").unwrap());
++        block.entities.push(Entity::new(
++            Handle(20),
++            EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, 2.5, 0.0), b: Vec3::new(10.0, 2.5, 0.0) }),
++        ));
++        // The same key still has the old geometry; the new revision's key picks the new line.
++        assert_eq!(pick_in_cached(&d, &Space::Model, &[], gap, 1.5, &mut cache), None);
++        cache.set_doc_key(2);
++        assert_eq!(pick_in_cached(&d, &Space::Model, &[], gap, 1.5, &mut cache), Some(h));
++    }
++}
 diff --git a/crates/ui-egui/src/blocks_palette.rs b/crates/ui-egui/src/blocks_palette.rs
 index 59733cd..881a73d 100644
 --- a/crates/ui-egui/src/blocks_palette.rs
@@ -82,10 +368,29 @@ index 59733cd..881a73d 100644
  enum Tab {
      #[default]
 diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
-index 07c8d5d..094b95c 100644
+index 07c8d5d..81d7dc4 100644
 --- a/crates/ui-egui/src/canvas.rs
 +++ b/crates/ui-egui/src/canvas.rs
-@@ -503,7 +503,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
+@@ -140,6 +140,18 @@ pub struct CanvasState {
+     hl_origin: Vec2,
+     /// Selected infinite lines (clipped and drawn on the CPU each frame).
+     hl_infinite: Vec<usize>,
++    /// The hovered object's highlight on the GPU, kept apart from the selection's: its vertex
++    /// data is rebuilt only when the hovered object, the display list or the look changes, and
++    /// each frame draws those quads instead of dashing the whole object on the CPU.
++    hover_hl_key: Option<u64>,
++    hover_hl_slot: crate::gpu::MeshSlot,
++    hover_hl_origin: Vec2,
++    /// Hovered infinite lines (clipped and drawn on the CPU each frame).
++    hover_hl_infinite: Vec<usize>,
++    /// Expanded hit geometry of the objects under the cursor (block references, dimensions,
++    /// multileaders, hatches) kept between picks, so moving the cursor over a block doesn't
++    /// render the block's geometry again at every pointer position.
++    pick_cache: cadcraft_engine::select::HitCache,
+     /// The selection and hover highlights inside the active MSPACE viewport (see [`VpHighlight`]).
+     vp_sel: VpHighlight,
+     vp_hover: VpHighlight,
+@@ -503,7 +515,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
              masked = gpu && f.outline.is_some();
          }
          if app.canvas.gpu.is_some() {
@@ -94,24 +399,119 @@ index 07c8d5d..094b95c 100644
          } else if let Some(list) = &app.canvas.list {
              draw_list(painter, &xf_paper, list, bg, app.session.settings.lwdisplay);
          }
-@@ -555,7 +555,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
+@@ -540,7 +552,20 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
+             {
+                 c.vp_hover.update(st, &[h], scale);
+                 let list = &c.vp_hover.list;
+-                draw_highlight(&clipped, &xf, list, &(0..list.prims.len()).collect::<Vec<_>>(), t.hover, preview_look);
++                let all = || (0..list.prims.len()).collect::<Vec<_>>();
++                if c.gpu.is_some() {
++                    // The hovered object's highlight goes on its own GPU layer, so it never
++                    // shares the selection's buffers; the high bit keeps its list's generations
++                    // apart from the layout list's. Drawn directly (never cached in a
++                    // screen-sized texture): its content changes with every hovered object.
++                    let list_id = c.vp_hover.list_gen | 1 << 63;
++                    let stencil = if masked { crate::gpu::Stencil::Inside } else { crate::gpu::Stencil::Off };
++                    let hl = (&mut c.hover_hl_key, &c.hover_hl_slot, &mut c.hover_hl_origin, &mut c.hover_hl_infinite);
++                    draw_highlight_gpu(&clipped, &xf, list, list_id, all, &[h], t.hover, preview_look, hl, crate::gpu::LAYER_HOVER, stencil, false);
++                    draw_highlight(&clipped, &xf, list, &c.hover_hl_infinite, t.hover, preview_look);
++                } else {
++                    draw_highlight(&clipped, &xf, list, &all(), t.hover, preview_look);
++                }
+             }
+             if let Some(look) = selection_look
+                 && !sel.is_empty()
+@@ -555,7 +580,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
                      let list_id = c.vp_sel.list_gen | 1 << 63;
                      let stencil = if masked { crate::gpu::Stencil::Inside } else { crate::gpu::Stencil::Off };
                      let hl = (&mut c.hl_key, &c.hl_slot, &mut c.hl_origin, &mut c.hl_infinite);
 -                    draw_highlight_gpu(&clipped, &xf, list, list_id, all, sel, t.selection, look, hl, stencil);
-+                    draw_highlight_gpu(&clipped, &xf, list, list_id, all, sel, t.selection, look, hl, stencil, app.ui.texture_cache);
++                    draw_highlight_gpu(&clipped, &xf, list, list_id, all, sel, t.selection, look, hl, crate::gpu::LAYER_HIGHLIGHT, stencil, app.ui.texture_cache);
                      draw_highlight(&clipped, &xf, list, &c.hl_infinite, t.selection, look);
                  } else {
                      draw_highlight(&clipped, &xf, list, &all(), t.selection, look);
-@@ -602,6 +602,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
+@@ -573,6 +598,10 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
+         hl_slot,
+         hl_origin,
+         hl_infinite,
++        hover_hl_key,
++        hover_hl_slot,
++        hover_hl_origin,
++        hover_hl_infinite,
+         anno_others,
+         ..
+     } = &mut app.canvas
+@@ -582,7 +611,30 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
+         } else if let Some(h) = *hover
+             && !sel.contains(&h)
+         {
+-            draw_highlight(painter, &xf, list, &prim_index.prims(*list_gen, list, &[h]), t.hover, preview_look);
++            if gpu.is_some() {
++                // The hovered object's highlight on its own GPU layer: vertex data is built once
++                // when the hovered object, the list or the look changes, and drawn directly each
++                // frame (no screen-sized cache texture; its content follows the pointer).
++                let list_id = *list_gen;
++                let hl = (hover_hl_key, &*hover_hl_slot, hover_hl_origin, &mut *hover_hl_infinite);
++                draw_highlight_gpu(
++                    painter,
++                    &xf,
++                    list,
++                    list_id,
++                    || prim_index.prims(list_id, list, &[h]),
++                    &[h],
++                    t.hover,
++                    preview_look,
++                    hl,
++                    crate::gpu::LAYER_HOVER,
++                    crate::gpu::Stencil::Off,
++                    false,
++                );
++                draw_highlight(painter, &xf, list, hover_hl_infinite, t.hover, preview_look);
++            } else {
++                draw_highlight(painter, &xf, list, &prim_index.prims(*list_gen, list, &[h]), t.hover, preview_look);
++            }
+         }
+         if let Some(look) = selection_look {
+             if !sel.is_empty() {
+@@ -601,7 +653,9 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
+                     t.selection,
                      look,
                      hl,
++                    crate::gpu::LAYER_HIGHLIGHT,
                      crate::gpu::Stencil::Off,
 +                    app.ui.texture_cache,
                  );
                  draw_highlight(painter, &xf, list, hl_infinite, t.selection, look);
              } else {
-@@ -1470,7 +1471,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
+@@ -855,8 +909,25 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
+         {
+             let filter = app.session.settings.previewfilter;
+             let ap = app.session.settings.pickbox.max(1.0) * 1.5 / scale;
+-            app.canvas.hover = cadcraft_engine::select::pick_in(&st.doc, &st.edit_space(), st.viewport_frozen(), w, ap)
+-                .filter(|h| st.doc.entity(*h).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, filter)));
++            // What the cached hit geometry depends on besides the objects themselves: the
++            // drawing's content (a new edit is a new revision) and the font set text is shaped
++            // with. A change drops the entries.
++            let doc_key = {
++                use std::hash::{Hash, Hasher};
++                let mut h = std::collections::hash_map::DefaultHasher::new();
++                (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize, list::font_generation()).hash(&mut h);
++                h.finish()
++            };
++            app.canvas.pick_cache.set_doc_key(doc_key);
++            app.canvas.hover = cadcraft_engine::select::pick_in_cached(
++                &st.doc,
++                &st.edit_space(),
++                st.viewport_frozen(),
++                w,
++                ap,
++                &mut app.canvas.pick_cache,
++            )
++            .filter(|h| st.doc.entity(*h).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, filter)));
+             app.canvas.hover_at = hover_pos;
+         }
+     } else {
+@@ -1470,7 +1541,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
          if let Ok(st) = app.session.state() {
              let serial = app.session.clipboard_source.as_ref().map_or(0, |c| c.serial);
              let transparency = app.session.settings.transparency_display;
@@ -137,26 +537,45 @@ index 51206c6..becda90 100644
      let pb = if pickbox { pickbox_half(app.session.settings.pickbox).or(picking_in_cmd.then_some(1.5)) } else { None };
      let gap = pb.unwrap_or(0.0);
 diff --git a/crates/ui-egui/src/canvas/draw.rs b/crates/ui-egui/src/canvas/draw.rs
-index 27de628..c4e4561 100644
+index 27de628..bcd8e53 100644
 --- a/crates/ui-egui/src/canvas/draw.rs
 +++ b/crates/ui-egui/src/canvas/draw.rs
-@@ -196,6 +196,7 @@ pub(crate) fn draw_list(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Rgb,
- /// selected line and tessellating it as egui shapes each frame made large selections sluggish.
- /// `prims`: the selection's primitives in `list`, asked for only when the vertex data is rebuilt.
+@@ -191,11 +191,15 @@ pub(crate) fn draw_list(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Rgb,
+     p.extend(shapes);
+ }
+ 
+-/// Draw the selection highlight (as `look` says) through the GPU: its vertex data is
+-/// rebuilt only when the display list, the selection or the vertex origin changes. Dashing every
+-/// selected line and tessellating it as egui shapes each frame made large selections sluggish.
+-/// `prims`: the selection's primitives in `list`, asked for only when the vertex data is rebuilt.
++/// Draw the selection or hover highlight (as `look` says) through the GPU: its vertex data is
++/// rebuilt only when the display list, the highlighted objects or the vertex origin changes.
++/// Dashing every highlighted line and tessellating it as egui shapes each frame made large
++/// selections (and hovering a large block) sluggish.
++/// `prims`: the highlighted primitives in `list`, asked for only when the vertex data is rebuilt.
++/// `layer`: [`crate::gpu::LAYER_HIGHLIGHT`] for the selection, [`crate::gpu::LAYER_HOVER`] for the
++/// object under the cursor.
  /// `stencil`: [`crate::gpu::Stencil::Inside`] keeps it inside a clipped viewport's outline.
 +/// `cache`: keep the highlight in the GPU's offscreen layer cache while it is unchanged.
  #[allow(clippy::too_many_arguments)]
  pub(super) fn draw_highlight_gpu(
      p: &egui::Painter,
-@@ -208,6 +209,7 @@ pub(super) fn draw_highlight_gpu(
+@@ -207,7 +211,9 @@ pub(super) fn draw_highlight_gpu(
+     color: Color32,
      look: Look,
      hl: (&mut Option<u64>, &crate::gpu::MeshSlot, &mut Vec2, &mut Vec<usize>),
++    layer: usize,
      stencil: crate::gpu::Stencil,
 +    cache: bool,
  ) {
      let (hl_key, hl_slot, hl_origin, hl_infinite) = hl;
      let hl_hash = |o: Vec2| {
-@@ -243,6 +245,7 @@ pub(super) fn draw_highlight_gpu(
+@@ -239,10 +245,11 @@ pub(super) fn draw_highlight_gpu(
+             offset: [(hl_origin.x - xf.center.x) as f32, (hl_origin.y - xf.center.y) as f32],
+             scale: xf.scale as f32,
+             center: [center.x, center.y],
+-            layer: crate::gpu::LAYER_HIGHLIGHT,
++            layer,
              xform: xf.gpu_xform(*hl_origin, Mat3::IDENTITY),
              dash: if look.dashed { 10.0 } else { 0.0 },
              stencil,
@@ -164,7 +583,7 @@ index 27de628..c4e4561 100644
          },
      ));
  }
-@@ -254,6 +257,7 @@ pub(super) fn draw_highlight_gpu(
+@@ -254,6 +261,7 @@ pub(super) fn draw_highlight_gpu(
  /// overflow the GPU buffer limit.
  /// `clipboard` is the session's clipboard and its serial (dragged when `drag.clipboard`, by PASTE).
  /// `transparency`: TRANSPARENCYDISPLAY (dragged objects keep their transparency).
@@ -172,7 +591,7 @@ index 27de628..c4e4561 100644
  #[allow(clippy::too_many_arguments)]
  pub(super) fn draw_drag_gpu(
      c: &mut CanvasState,
-@@ -264,6 +268,7 @@ pub(super) fn draw_drag_gpu(
+@@ -264,6 +272,7 @@ pub(super) fn draw_drag_gpu(
      clipboard: (&[cadcraft_doc::Entity], u64),
      bg: Rgb,
      transparency: bool,
@@ -180,7 +599,7 @@ index 27de628..c4e4561 100644
  ) {
      // Tessellate for a power-of-two zoom band so zooming mid-drag rebuilds only every 2x.
      let band = xf.scale.max(1e-300).log2().round() as i32;
-@@ -307,6 +312,7 @@ pub(super) fn draw_drag_gpu(
+@@ -307,6 +316,7 @@ pub(super) fn draw_drag_gpu(
              xform: xf.gpu_xform(o, drag.matrix),
              dash: 0.0,
              stencil: crate::gpu::Stencil::Off,
@@ -188,7 +607,7 @@ index 27de628..c4e4561 100644
          },
      ));
  }
-@@ -321,7 +327,9 @@ pub(super) fn list_mesh_key(key: &ListKey, list_gen: u64, origin: Vec2, bg: Rgb,
+@@ -321,7 +331,9 @@ pub(super) fn list_mesh_key(key: &ListKey, list_gen: u64, origin: Vec2, bg: Rgb,
  
  /// Draw the display list through the GPU paint callback (uploading it when it changed), plus
  /// the infinite lines, which are clipped to the view on the CPU every frame.
@@ -199,7 +618,7 @@ index 27de628..c4e4561 100644
      let Some(list) = &c.list else { return };
      let view_height = f64::from(xf.rect.height()) / xf.scale.max(1e-300);
      let reuse = c.mesh_key == Some(list_mesh_key(&c.key, c.list_gen, c.mesh_origin, bg, lwdisplay))
-@@ -353,6 +361,7 @@ pub(super) fn draw_list_gpu(c: &mut CanvasState, p: &egui::Painter, xf: &Xf, bg:
+@@ -353,6 +365,7 @@ pub(super) fn draw_list_gpu(c: &mut CanvasState, p: &egui::Painter, xf: &Xf, bg:
              xform: xf.gpu_xform(c.mesh_origin, Mat3::IDENTITY),
              dash: 0.0,
              stencil: crate::gpu::Stencil::Off,
@@ -2917,7 +3336,7 @@ index 77676c7..903ebaa 100644
 +    }
  }
 diff --git a/crates/ui-egui/src/gpu.rs b/crates/ui-egui/src/gpu.rs
-index 3d6bf81..7094a1e 100644
+index 3d6bf81..f2af14b 100644
 --- a/crates/ui-egui/src/gpu.rs
 +++ b/crates/ui-egui/src/gpu.rs
 @@ -14,6 +14,16 @@
@@ -2964,7 +3383,19 @@ index 3d6bf81..7094a1e 100644
  }
  
  /// How a [`CanvasCallback`] uses the stencil buffer ([`GpuTarget::stencil`]): a clipped
-@@ -480,6 +510,23 @@ struct Layer {
+@@ -452,6 +482,11 @@ pub const LAYER_HIGHLIGHT: usize = 2;
+ pub const LAYER_VIEWPORT: usize = 3;
+ /// The outline of the active viewport when it is clipped (stencil only, see [`Stencil`]).
+ pub const LAYER_MASK: usize = 4;
++/// The object under the cursor (rollover highlight), rebuilt only when the hovered object, the
++/// display list or the look changes and drawn directly (never kept in a cache texture: its
++/// content follows the pointer). Kept apart from [`LAYER_HIGHLIGHT`] so a selection and a hover
++/// over another object never share buffers.
++pub const LAYER_HOVER: usize = 5;
+ 
+ /// Opacity of filled areas in the selection and hover highlight: see-through, so the lines and
+ /// text on (and under) a highlighted hatch stay visible, as the reference app's dot pattern does.
+@@ -480,6 +515,23 @@ struct Layer {
      tris: Vec<Batch>,
      quads: Vec<Batch>,
      breaks: Vec<[usize; 3]>,
@@ -2988,7 +3419,7 @@ index 3d6bf81..7094a1e 100644
  }
  
  struct Resources {
-@@ -488,8 +535,28 @@ struct Resources {
+@@ -488,8 +540,28 @@ struct Resources {
      quad_pipeline: wgpu::RenderPipeline,
      /// With a stencil buffer: the pipelines of [`Stencil::Mask`] and [`Stencil::Inside`].
      clipped: Option<ClipPipelines>,
@@ -3017,7 +3448,7 @@ index 3d6bf81..7094a1e 100644
  }
  
  struct ClipPipelines {
-@@ -591,6 +658,37 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
+@@ -591,6 +663,37 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
  }
  "#;
  
@@ -3055,7 +3486,7 @@ index 3d6bf81..7094a1e 100644
  fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
      const ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x2, 1 => Unorm8x4];
      wgpu::VertexBufferLayout { array_stride: VERTEX_SIZE as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &ATTRS }
-@@ -629,7 +727,19 @@ impl Resources {
+@@ -629,7 +732,19 @@ impl Resources {
                  layout: &bgl,
                  entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
              });
@@ -3076,7 +3507,7 @@ index 3d6bf81..7094a1e 100644
          };
          // A render pass with a stencil buffer needs every pipeline to name its format; only the
          // clipped-viewport pipelines read or write it.
-@@ -655,7 +765,7 @@ impl Resources {
+@@ -655,7 +770,7 @@ impl Resources {
                  wgpu::DepthStencilState { format, depth_write_enabled: None, depth_compare: None, stencil, bias: wgpu::DepthBiasState::default() }
              })
          };
@@ -3085,7 +3516,7 @@ index 3d6bf81..7094a1e 100644
              device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                  label: Some(label),
                  layout: Some(&layout),
-@@ -666,7 +776,7 @@ impl Resources {
+@@ -666,7 +781,7 @@ impl Resources {
                      compilation_options: Default::default(),
                  },
                  primitive: wgpu::PrimitiveState { topology, ..Default::default() },
@@ -3094,7 +3525,7 @@ index 3d6bf81..7094a1e 100644
                  multisample: wgpu::MultisampleState { count: 1, mask: !0, alpha_to_coverage_enabled: false },
                  fragment: Some(wgpu::FragmentState {
                      module: &module,
-@@ -682,19 +792,92 @@ impl Resources {
+@@ -682,19 +797,92 @@ impl Resources {
                  cache: None,
              })
          };
@@ -3189,12 +3620,13 @@ index 3d6bf81..7094a1e 100644
 +            sampler,
 +            format: target.format,
              linear_out: target.format.is_srgb(),
-             layers: (0..=LAYER_MASK).map(|_| layer()).collect(),
+-            layers: (0..=LAYER_MASK).map(|_| layer()).collect(),
++            layers: (0..=LAYER_HOVER).map(|_| layer()).collect(),
 +            frame: 0,
          }
      }
  }
-@@ -803,12 +986,20 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
+@@ -803,12 +991,20 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
          device: &wgpu::Device,
          queue: &wgpu::Queue,
          screen: &egui_wgpu::ScreenDescriptor,
@@ -3218,7 +3650,7 @@ index 3d6bf81..7094a1e 100644
          if res.key != Some(self.key) {
              let pending = self.slot.lock().ok().and_then(|mut s| s.take());
              if let Some(mut m) = pending {
-@@ -833,6 +1024,81 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
+@@ -833,6 +1029,81 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
          let e = [tx, ty, 0.0, 0.0];
          let bytes: Vec<u8> = a.iter().chain(&b).chain(&c).chain(&d).chain(&e).flat_map(|v| v.to_le_bytes()).collect();
          queue.write_buffer(&res.uniform, 0, &bytes);
@@ -3300,7 +3732,7 @@ index 3d6bf81..7094a1e 100644
          Vec::new()
      }
  
-@@ -848,6 +1114,17 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
+@@ -848,6 +1119,17 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
          }
          // Whole-screen device pixels; egui already set the scissor to the canvas clip rect.
          pass.set_viewport(0.0, 0.0, sw as f32, sh as f32, 0.0, 1.0);
@@ -3318,7 +3750,7 @@ index 3d6bf81..7094a1e 100644
          pass.set_bind_group(0, &res.bind_group, &[]);
          let (tri, line, quad) = match (self.stencil, &shared.clipped) {
              (Stencil::Off, _) => (&shared.tri_pipeline, &shared.line_pipeline, &shared.quad_pipeline),
-@@ -860,27 +1137,44 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
+@@ -860,27 +1142,44 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
          if self.stencil != Stencil::Off {
              pass.set_stencil_reference(1);
          }
@@ -3381,7 +3813,7 @@ index 3d6bf81..7094a1e 100644
      }
  }
  
-@@ -1254,4 +1548,63 @@ mod tests {
+@@ -1254,4 +1553,63 @@ mod tests {
          assert!(batch_ranges([4, 4], 3..3).is_empty());
          assert!(batch_ranges([], 0..5).is_empty());
      }
