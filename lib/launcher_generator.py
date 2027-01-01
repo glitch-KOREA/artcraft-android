@@ -36,7 +36,7 @@ marker = android_dir / ".artcraft-android-builder-generated"
 # Bump this whenever the generated launcher template changes so stale wrappers (which live in the
 # source checkout and would otherwise be preserved forever) are regenerated automatically instead
 # of failing against a newer app API.
-GENERATOR_VERSION = "102"
+GENERATOR_VERSION = "103"
 
 # Official Storytold suite apps use the fork's GPU canvas/compositor, GPU export and 3D renderers.
 # Those features need Vulkan capabilities the Android GLES backend lacks or never converges on
@@ -4329,6 +4329,14 @@ fn persist_save(inner: &mut {app_type}, dir: &std::path::Path) {{
             });
         }
 """
+    if app == "cadcraft" and PERSIST_RECIPES.get("cadcraft"):
+        # Back from the background (the same focus event that refreshes the fullscreen bars):
+        # fonts copied into a user font folder in the meantime are found and redrawn. The shell's
+        # refresh only rescans when a folder's listing changed, so a plain refocus does no scan.
+        persist_hook += """        if raw.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(true))) {
+            resume_cadcraft_user_fonts(&self.app);
+        }
+"""
     lock_path = Path("Cargo.lock")
     eframe_has_glow = False
     if lock_path.is_file():
@@ -5477,6 +5485,244 @@ fn install_cadcraft_io() {
 }
 '''.replace("__ENGINE__", engine_ident)
 
+    # CADCraft's user font folders on Android (Korean text drawn with the user's own SHX big fonts
+    # and TTF/OTF fonts when a drawing's font is missing). `cadcraft_fonts::ttf::set_font_dirs`
+    # takes the folders searched ahead of the system fonts and also hands every subfolder that
+    # holds `.shx` files to `cadcraft_fonts::shx::set_font_dirs` (see `ttf::rescan`), so one list
+    # covers SHX text/big fonts and TrueType outlines alike. Startup registers the folders; the
+    # resume hook (WindowFocused(true) in `raw_input_hook`) looks again and only rescans when a
+    # folder's listing changed, so fonts copied in with another app are picked up on switching
+    # back without restarting CADCraft.
+    if app == "cadcraft" and PERSIST_RECIPES.get("cadcraft"):
+        platform += r'''
+/// User font folders for CADCraft on Android, and the listing last handed to its font engine.
+///
+/// The font table (`cadcraft_engine::fonts::ttf::set_font_dirs`) searches the user's own folders
+/// ahead of the system fonts for TTF/OTF/TTC outlines, and `rescan` gives every subfolder
+/// that holds `.shx` files to the SHX table as well, so one list feeds both the SHX text and big
+/// fonts (whgtxt.shx, ghs.shx, ...) and TrueType fonts. The desktop host takes these from its
+/// Options; on a phone the shell supplies the folders a user can actually reach:
+///
+/// 1. the app's own external `fonts` folder (Android/media/<package>/files/fonts, the folder
+///    `app_data_dir` maps the app's external data folder to): in shared storage, so a file
+///    manager or a USB cable reaches it, and readable without any storage permission. Created
+///    here, so there is always a place to put a font;
+/// 2. the same folder in its Android/data form, when a fonts folder exists there;
+/// 3. shared-storage folders, readable once "All files access" is granted (the app asks for it
+///    at start): Download/CADCraft/fonts, Documents/CADCraft/fonts, CADCraft/fonts, Fonts;
+/// 4. the settings folder's `fonts` folder (config/cadcraft/fonts).
+///
+/// Folders that do not exist are left out, so the font table never searches a path that cannot
+/// be read. Both the TTF scan and the SHX folder list walk subfolders, so a `korean/` folder
+/// inside one of these works too. The listing is fingerprinted: a resume with nothing new costs
+/// two directory reads per folder and no font scan.
+static CADCRAFT_USER_FONT_STATE: std::sync::Mutex<Option<Vec<(std::path::PathBuf, u64, u64)>>> =
+    std::sync::Mutex::new(None);
+
+/// A file or folder's last change in nanoseconds, 0 when unknown.
+fn cadcraft_mtime(path: &std::path::Path) -> u64 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
+/// What a font folder holds, for deciding whether it changed since the last look: its path, how
+/// many entries it and its subfolders hold, and the newest modification time among them. A font
+/// copied in, deleted or replaced moves one of those.
+fn cadcraft_font_dir_stamp(dir: &std::path::Path) -> (std::path::PathBuf, u64, u64) {
+    let mut entries: u64 = 0;
+    let mut newest = cadcraft_mtime(dir);
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            entries = entries.saturating_add(1);
+            let path = entry.path();
+            newest = newest.max(cadcraft_mtime(&path));
+            if path.is_dir() {
+                if let Ok(sub) = std::fs::read_dir(&path) {
+                    for inner in sub.flatten() {
+                        entries = entries.saturating_add(1);
+                        newest = newest.max(cadcraft_mtime(&inner.path()));
+                    }
+                }
+            }
+        }
+    }
+    (dir.to_path_buf(), entries, newest)
+}
+
+/// The SHX and TrueType/OpenType files a folder holds, subfolders included (bounded): the
+/// startup log's record of what the engine can draw Korean text with.
+fn cadcraft_count_fonts(dir: &std::path::Path) -> (usize, usize) {
+    let mut stack = vec![dir.to_path_buf()];
+    let (mut shx, mut outline) = (0usize, 0usize);
+    let mut seen = 0usize;
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for entry in rd.flatten() {
+            seen += 1;
+            if seen > 5000 {
+                return (shx, outline);
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let ext = path.extension().map(|x| x.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+            match ext.as_str() {
+                "shx" => shx += 1,
+                "ttf" | "otf" | "ttc" | "otc" => outline += 1,
+                _ => {}
+            }
+        }
+    }
+    (shx, outline)
+}
+
+/// The folders searched for CADCraft user fonts on Android, in priority order (see
+/// [`CADCRAFT_USER_FONT_STATE`]).
+fn cadcraft_user_font_dirs(app: &AndroidApp) -> Vec<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    let push = |dirs: &mut Vec<std::path::PathBuf>, dir: std::path::PathBuf| {
+        if !dirs.iter().any(|d| d == &dir) {
+            dirs.push(dir);
+        }
+    };
+    // 1. The app's own external folder — the one the shell keeps its settings in
+    //    (Android/media/<package>/files); its `fonts` folder is created so there is always a
+    //    place to put a CAD font.
+    if let Some(base) = app_data_dir(app) {
+        let fonts = base.join("fonts");
+        let _ = std::fs::create_dir_all(&fonts);
+        if fonts.is_dir() {
+            push(&mut dirs, fonts);
+        }
+    }
+    // 2. The same folder in its Android/data form, when something put a fonts folder there.
+    if let Some(base) = app.external_data_path() {
+        let fonts = base.join("fonts");
+        if fonts.is_dir() {
+            push(&mut dirs, fonts);
+        }
+    }
+    // 3. Shared storage, read once "All files access" is granted (Android 11+): the folders a
+    //    file manager or a computer drops files into.
+    for shared in [
+        "/storage/emulated/0/Download/CADCraft/fonts",
+        "/storage/emulated/0/Documents/CADCraft/fonts",
+        "/storage/emulated/0/CADCraft/fonts",
+        "/storage/emulated/0/Fonts",
+    ] {
+        let fonts = std::path::PathBuf::from(shared);
+        if fonts.is_dir() {
+            push(&mut dirs, fonts);
+        }
+    }
+    // 4. The settings folder (config/cadcraft/fonts).
+    if let Some(settings) = cadcraft_engine::settings_dir::current() {
+        let fonts = settings.join("fonts");
+        if fonts.is_dir() {
+            push(&mut dirs, fonts);
+        }
+    }
+    dirs
+}
+
+/// Look again at the user font folders and hand them to CADCraft's font engine when anything
+/// changed since the last look. Returns whether the folders were reloaded. `announce` shows a
+/// short toast for fonts found this way (the app coming back to the foreground).
+fn refresh_cadcraft_user_fonts_from(app: &AndroidApp, announce: bool) -> bool {
+    let dirs = cadcraft_user_font_dirs(app);
+    let state: Vec<(std::path::PathBuf, u64, u64)> = dirs.iter().map(|d| cadcraft_font_dir_stamp(d)).collect();
+    {
+        let mut last = CADCRAFT_USER_FONT_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_ref() == Some(&state) {
+            return false;
+        }
+        *last = Some(state);
+    }
+    let paths: Vec<String> = dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect();
+    if cadcraft_engine::fonts::ttf::font_dirs() == paths {
+        // The same folders as before, with new files in them: look again in place.
+        cadcraft_engine::fonts::ttf::rescan();
+    } else {
+        cadcraft_engine::fonts::ttf::set_font_dirs(&paths);
+    }
+    let (mut shx, mut outline) = (0usize, 0usize);
+    let mut listing = Vec::new();
+    for dir in &dirs {
+        let (s, o) = cadcraft_count_fonts(dir);
+        shx += s;
+        outline += o;
+        listing.push(format!("{} [shx {}, ttf {}]", dir.display(), s, o));
+    }
+    log::info!(
+        "CADCraft user font folders ({}): {}",
+        dirs.len(),
+        if listing.is_empty() { "(none)".to_string() } else { listing.join("; ") }
+    );
+    log::info!("CADCraft user fonts: {} SHX, {} TTF/OTF/TTC in the user folders", shx, outline);
+    if announce && shx + outline > 0 {
+        android_show_toast(
+            app,
+            &format!("CADCraft: 사용자 폰트 {}개 불러옴 (SHX {}, TTF {})", shx + outline, shx, outline),
+        );
+    }
+    true
+}
+
+/// Register the user font folders at startup (before the first drawing is laid out).
+fn refresh_cadcraft_user_fonts(app: &AndroidApp) {
+    refresh_cadcraft_user_fonts_from(app, false);
+}
+
+/// Called when the app comes back to the foreground: fonts copied into a folder while it was in
+/// the background (or shared storage becoming readable after "All files access" is granted) are
+/// picked up and the drawing redraws, because the font set's generation changes.
+fn resume_cadcraft_user_fonts(app: &AndroidApp) {
+    if refresh_cadcraft_user_fonts_from(app, true) {
+        log::info!("CADCraft user fonts reloaded on resume");
+    }
+}
+
+/// Show a short Android toast from the activity (best effort: a failure is only logged).
+#[allow(dead_code)]
+fn android_show_toast(app: &AndroidApp, text: &str) {
+    let app_clone = app.clone();
+    let text = text.to_owned();
+    app.run_on_java_main_thread(Box::new(move || {
+        // SAFETY: AndroidApp owns the live VM pointer for the lifetime of the activity.
+        let jvm = unsafe { JavaVM::from_raw(app_clone.vm_as_ptr() as *mut _) };
+        let result = jvm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            // SAFETY: AndroidApp retains this global Activity reference; as_cast_raw borrows it.
+            let activity_raw = app_clone.activity_as_ptr() as jni::sys::jobject;
+            let activity = unsafe { env.as_cast_raw::<JObject>(&activity_raw)? };
+            let message = JObject::from(env.new_string(&text)?);
+            // Toast.makeText(Context, CharSequence, int): the Activity is the Context; 1 = LENGTH_LONG.
+            let toast = env
+                .call_static_method(
+                    jni_str!("android/widget/Toast"),
+                    jni_str!("makeText"),
+                    jni_sig!("(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;"),
+                    &[JValue::Object(&*activity), JValue::Object(&message), JValue::Int(1)],
+                )?
+                .l()?;
+            if toast.is_null() {
+                return Ok(());
+            }
+            env.call_method(&toast, jni_str!("show"), jni_sig!("()V"), &[])?;
+            Ok(())
+        });
+        if let Err(error) = result {
+            log::info!("CADCraft toast could not be shown: {error}");
+        }
+    }));
+}
+'''
+
     if saf:
         saf_fields = "\n    saf_bridge: saf::Bridge,\n    saf_state: std::sync::Arc<SafState>,\n    saf_inbox: SafInbox,"
         saf_new_params = ", saf_bridge: saf::Bridge, saf_state: std::sync::Arc<SafState>, saf_inbox: SafInbox"
@@ -6229,6 +6475,13 @@ impl eframe::App for AndroidShell {{
         )
     gpu_descriptor_decl = "let mut descriptor" if gpu_device_adjust else "let descriptor"
 
+    # Device setup the generated `android_main` runs before the app is built (after the persist
+    # env and the shared Android font env are installed).
+    app_start_call = ""
+    if app == "cadcraft" and PERSIST_RECIPES.get("cadcraft"):
+        # User font folders: SHX text/big fonts and TTF/OTF fonts the drawing's styles name.
+        app_start_call = "    refresh_cadcraft_user_fonts(&android_app);\n"
+
     if saf:
         entry = f'''//! Generated Android launcher for {title}.
 //! Starts the app's egui UI with Android Storage Access Framework (SAF) file services plus the
@@ -6259,7 +6512,7 @@ fn android_main(android_app: android_activity::AndroidApp) {{
     egui_winit::android_activity::set_activity(android_app.activity_as_ptr());
     egui_winit::android_activity::set_vm(android_app.vm_as_ptr());
 {persist_env_call}    system_fonts::install_font_env(&android_app);
-    let saf_bridge = saf::Bridge::new(&android_app);
+{app_start_call}    let saf_bridge = saf::Bridge::new(&android_app);
     saf_bridge.request_storage_permission();
 {soundcraft_mic}    let saf_state = saf_new_state();
     let saf_inbox = SafInbox::default();
@@ -6360,7 +6613,7 @@ fn android_main(android_app: android_activity::AndroidApp) {{
     egui_winit::android_activity::set_activity(android_app.activity_as_ptr());
     egui_winit::android_activity::set_vm(android_app.vm_as_ptr());
 {persist_env_call}    system_fonts::install_font_env(&android_app);
-    let shell_app = android_app.clone();
+{app_start_call}    let shell_app = android_app.clone();
     let mut options = eframe::NativeOptions {{
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
