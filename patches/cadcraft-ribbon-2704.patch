@@ -152,12 +152,12 @@ index 15d2dfd..eb342e1 100644
  fn viewports_freezing_hidden(app: &mut CadApp) -> (String, String) {
 diff --git a/crates/ui-egui/src/classic.rs b/crates/ui-egui/src/classic.rs
 new file mode 100644
-index 0000000..ba16305
+index 0000000..979ea23
 --- /dev/null
 +++ b/crates/ui-egui/src/classic.rs
-@@ -0,0 +1,1876 @@
+@@ -0,0 +1,1877 @@
 +//! The AutoCAD 2008 Classic style: rows of 26 dp toolbar icons (32 dp rows) and docked palette
-+//! panels (36 dp, Properties 48 dp) under the menu bar instead of the Ribbon and the left Tool
++//! panels (38 dp, Properties 48 dp) under the menu bar instead of the Ribbon and the left Tool
 +//! Sets column, as AutoCAD 2008's AutoCAD Classic workspace has. The default first row is the
 +//! Standard + Layers group, the Properties toolbar group (colour and linetype drop-downs) and the
 +//! current-layer drop-down; the second row is the Draw, Modify and Annotation (dimension, text)
@@ -713,7 +713,7 @@ index 0000000..ba16305
 +}
 +
 +/// The height an item brings to its row: a toolbar group is one 32 dp row; a docked palette is
-+/// its content-fit Classic panel height (36 dp, Properties 48 dp).
++/// its content-fit Classic panel height (38 dp, Properties 48 dp).
 +pub(crate) fn item_height(id: &str) -> f32 {
 +    ribbon::dockable_panel(id).map_or(ROW_H, ribbon::classic_panel_height)
 +}
@@ -1815,10 +1815,11 @@ index 0000000..ba16305
 +    #[test]
 +    fn the_docked_band_is_slim_and_fits_the_tallest_docked_palette() {
 +        // DOCK_PAD above and below the tallest docked panel: one row of layer controls makes
-+        // 36 + 6 = 42 dp, a third of the old 75 dp ribbon panel plus padding.
++        // 38 + 6 = 44 dp — room for the 26 dp layer icons with a little slack, still far slimmer
++        // than the old 75 dp ribbon panel plus padding.
 +        let layers: Vec<String> = ["layers"].map(String::from).to_vec();
 +        let band = ribbon::classic_docked_height(&layers) + DOCK_PAD * 2.0;
-+        assert_eq!(band, 42.0);
++        assert_eq!(band, 44.0);
 +        assert!(band < ribbon::DOCKED_H + DOCK_PAD * 2.0);
 +        let both: Vec<String> = ["layers", "properties"].map(String::from).to_vec();
 +        assert_eq!(ribbon::classic_docked_height(&both), ribbon::classic_panel_height(Panel::Properties));
@@ -1979,11 +1980,11 @@ index 0000000..ba16305
 +            old_rows,
 +            vec![v(&["standard", "props", "layerCombo"]), v(&["draw", "modify", "annotate"]), v(&["layers", "properties"])]
 +        );
-+        // Row heights: one 32 dp row is 34 dp with padding; Layers 36 becomes 38; Properties (two
++        // Row heights: one 32 dp row is 34 dp with padding; Layers 38 becomes 40; Properties (two
 +        // rows, 48 dp) makes the row 50; the tallest item of a row rules.
 +        let heights = |ids: &[&str]| rows_total_height(&ids.iter().map(|id| item_height(id)).collect::<Vec<_>>());
 +        assert_eq!(heights(&["standard"]), 34.0);
-+        assert_eq!(heights(&["layers"]), 38.0);
++        assert_eq!(heights(&["layers"]), 40.0);
 +        assert_eq!(heights(&["layers", "properties"]), 50.0);
 +        assert_eq!(rows_total_height(&[]), 0.0);
 +    }
@@ -4215,7 +4216,7 @@ index 218a2e6..68e8262 100644
  
  fn save_format_row(ui: &mut egui::Ui, app: &CadApp, changes: &mut Map<String, Value>) {
 diff --git a/crates/ui-egui/src/palettes.rs b/crates/ui-egui/src/palettes.rs
-index 6605d60..afe41dd 100644
+index 6605d60..d62c332 100644
 --- a/crates/ui-egui/src/palettes.rs
 +++ b/crates/ui-egui/src/palettes.rs
 @@ -18,7 +18,8 @@ pub mod patterns;
@@ -4257,7 +4258,7 @@ index 6605d60..afe41dd 100644
  pub const MODELING: &[(&str, &[Tool], &[Tool])] = &[
      (
          "Primitives",
-@@ -418,104 +432,306 @@ fn arrow_through_layer_names(ui: &mut egui::Ui, rows: &[(egui::Response, bool)],
+@@ -418,104 +432,342 @@ fn arrow_through_layer_names(ui: &mut egui::Ui, rows: &[(egui::Response, bool)],
  /// Tallest a drop-down list of layers (or linetypes) grows before it scrolls.
  const LAYER_MENU_HEIGHT: f32 = 300.0;
  
@@ -4265,14 +4266,51 @@ index 6605d60..afe41dd 100644
 -    let t = Tokens::get();
 -    section_header(ui, "Layers");
 -    // Layer tools row.
-+/// Run a palette tool: interface commands go through [`CadApp::start`], engine commands through
-+/// [`CadApp::run`].
-+pub(crate) fn run_tool(app: &mut CadApp, cmd: &str) {
-+    if cmd.starts_with("ui.") {
-+        app.start(cmd);
-+    } else {
-+        let _ = app.run(cmd, json!({}));
++/// `text` in `font` when it fits in `max_w` pixels, else as many leading characters as fit with an
++/// ellipsis `…` after them (empty when even the ellipsis does not fit). Used so a layer combo's
++/// name stays inside its own box however long the layer name is (팔레트 밖으로 넘침 방지).
++fn elide_text(painter: &egui::Painter, text: &str, font: &egui::FontId, max_w: f32) -> String {
++    elide_text_with(max_w, text, |s| painter.layout_no_wrap(s.to_owned(), font.clone(), egui::Color32::PLACEHOLDER).size().x)
++}
++
++/// [`elide_text`] with its own width measure, so the cut is unit-testable without a font atlas.
++fn elide_text_with(max_w: f32, text: &str, mut width: impl FnMut(&str) -> f32) -> String {
++    if max_w <= 0.0 {
++        return String::new();
 +    }
++    if width(text) <= max_w {
++        return text.to_owned();
++    }
++    let mut best = String::from("…");
++    if width(&best) > max_w {
++        return String::new();
++    }
++    let chars: Vec<char> = text.chars().collect();
++    let (mut lo, mut hi) = (0usize, chars.len().saturating_sub(1));
++    while lo < hi {
++        let mid = (lo + hi).div_ceil(2);
++        let mut candidate: String = chars[..mid].iter().collect();
++        candidate.push('…');
++        if width(&candidate) <= max_w {
++            best = candidate;
++            lo = mid;
++        } else {
++            hi = mid - 1;
++        }
++    }
++    best
++}
++
++/// Run a palette tool exactly as if its name were typed at the command line ([`CadApp::start`]):
++/// interface commands run, and an engine command with an interactive prompt (LAYMCUR, LAYMCH,
++/// LAYCUR, LAYOFF, LAYFRZ, LAYLCK, LAYULK, …) starts that prompt — objects or the target layer are
++/// asked for on the command line, using the current selection when there is one. Running those
++/// commands directly with empty JSON failed with `invalid parameters for 'laymch': 'layer' is
++/// required` on the Layers palette's buttons. Commands without prompts (LAYERP, LAYON, LAYTHW,
++/// LAYUNISO) simply execute, and LAYISO acts on the current selection as typed.
++pub(crate) fn run_tool(app: &mut CadApp, cmd: &str) {
++    app.cmd.buffer.clear();
++    app.start(cmd);
 +}
 +
 +/// The Layers palette's tool row (also the Ribbon's docked Layers panel): `size` px icons with
@@ -4373,6 +4411,11 @@ index 6605d60..afe41dd 100644
 +    let p = ui.painter();
 +    p.rect_filled(rect, 3.0, t.control);
 +    let icon = (height - 8.0).clamp(10.0, 16.0);
++    let font = egui::FontId::proportional(if height < 22.0 { 12.0 } else { 14.0 });
++    // The layer name is cut with an ellipsis before the chevron at the right end and clipped to
++    // that box, so a long Korean layer name ("한전 설계도 …") never paints past the combo onto
++    // the palette, its × button or the next panel.
++    let text_right = (rect.right() - 18.0).max(rect.left());
 +    if let Some((name, on, frozen, locked, color)) = &shown_info {
 +        let mut x = rect.left() + 5.0;
 +        for icon_kind in [
@@ -4384,21 +4427,15 @@ index 6605d60..afe41dd 100644
 +            x += icon + 2.0;
 +        }
 +        swatch(p, Rect::from_min_size(pos2(x + 2.0, rect.center().y - 5.0), vec2(10.0, 10.0)), *color);
-+        p.text(
-+            pos2(x + 18.0, rect.center().y),
-+            egui::Align2::LEFT_CENTER,
-+            name,
-+            egui::FontId::proportional(if height < 22.0 { 12.0 } else { 14.0 }),
-+            t.text,
-+        );
++        let text_x = x + 18.0;
++        let label = elide_text(p, name, &font, (text_right - text_x).max(0.0));
++        let clip = Rect::from_min_max(pos2(text_x, rect.top()), pos2(text_right, rect.bottom()));
++        p.with_clip_rect(clip).text(pos2(text_x, rect.center().y), egui::Align2::LEFT_CENTER, &label, font.clone(), t.text);
 +    } else if varies {
-+        p.text(
-+            pos2(rect.left() + 6.0, rect.center().y),
-+            egui::Align2::LEFT_CENTER,
-+            &shown,
-+            egui::FontId::proportional(if height < 22.0 { 12.0 } else { 14.0 }),
-+            t.text_dim,
-+        );
++        let text_x = rect.left() + 6.0;
++        let label = elide_text(p, &shown, &font, (text_right - text_x).max(0.0));
++        let clip = Rect::from_min_max(pos2(text_x, rect.top()), pos2(text_right, rect.bottom()));
++        p.with_clip_rect(clip).text(pos2(text_x, rect.center().y), egui::Align2::LEFT_CENTER, &label, font.clone(), t.text_dim);
 +    }
 +    icons::paint(p, Rect::from_center_size(pos2(rect.right() - 11.0, rect.center().y), vec2(11.0, 11.0)), Icon::ChevronDown, false);
 +    // The combo shows that layer's name (or `*VARIES*`), so that is its name for screen readers too.
@@ -4642,7 +4679,7 @@ index 6605d60..afe41dd 100644
      ui.add_space(4.0);
      ui.horizontal(|ui| {
          ui.add_space(8.0);
-@@ -741,7 +957,7 @@ fn report_bad(app: &mut CadApp, bad: Option<String>) {
+@@ -741,7 +993,7 @@ fn report_bad(app: &mut CadApp, bad: Option<String>) {
  }
  
  /// A drop-down of `items` showing `current`; returns the item clicked.
@@ -4651,6 +4688,45 @@ index 6605d60..afe41dd 100644
      // Names are the drawing's own; only the ByLayer/ByBlock keywords are translated.
      let shown = |s: &str| if ["ByLayer", "ByBlock"].contains(&s) { crate::i18n::t(s).to_string() } else { s.to_string() };
      let mut out = None;
+@@ -2152,4 +2404,38 @@ mod tests {
+         let order: Vec<&str> = rows.iter().map(|(t, _)| t.as_str()).collect();
+         assert_eq!(order, names, "the list runs from top to bottom by name");
+     }
++
++    #[test]
++    fn a_long_layer_name_is_cut_with_an_ellipsis_inside_its_box() {
++        // Every character 10 px wide.
++        let width = |s: &str| s.chars().count() as f32 * 10.0;
++        assert_eq!(elide_text_with(200.0, "한전 설계도", width), "한전 설계도", "a name that fits is kept whole");
++        let full = "한전 설계도 배전설비 장기계획 2027";
++        let cut = elide_text_with(90.0, full, width);
++        assert!(cut.ends_with('…') && cut.chars().count() == 9, "8 characters and the ellipsis: {cut:?}");
++        assert!(width(&cut) <= 90.0, "{cut:?} fits in 90 px");
++        let next: String = full.chars().take(cut.chars().count()).collect();
++        assert!(width(&format!("{next}…")) > 90.0, "one more character would not fit");
++        assert_eq!(elide_text_with(5.0, full, width), "", "not even the ellipsis fits");
++        assert_eq!(elide_text_with(0.0, full, width), "");
++    }
++
++    #[test]
++    fn a_long_layer_name_is_ellipsized_inside_the_layer_combo() {
++        let mut app = CadApp::new(Session::default(), Services::default());
++        let long = "VERY_LONG_LAYER_NAME_FOR_THE_COMBO_TEST";
++        app.run("layer.new", json!({ "name": long, "current": true })).unwrap();
++        let ctx = egui::Context::default();
++        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))), ..Default::default() };
++        let mut texts = Vec::new();
++        for _ in 0..2 {
++            app.logic(&ctx);
++            let mut output = ctx.run_ui(input.clone(), |ui| current_layer_combo(&mut app, ui, 170.0, 24.0));
++            texts.clear();
++            output.shapes.iter().for_each(|s| collect_text(&s.shape, &mut texts));
++            output.textures_delta.clear();
++        }
++        assert!(texts.iter().any(|t| t.ends_with('…')), "a name wider than the combo is cut with an ellipsis: {texts:?}");
++        assert!(!texts.iter().any(|t| t == long), "the full name is never painted past the combo: {texts:?}");
++    }
+ }
 diff --git a/crates/ui-egui/src/palettes/layer_menu_tests.rs b/crates/ui-egui/src/palettes/layer_menu_tests.rs
 index 11e8126..0c461c0 100644
 --- a/crates/ui-egui/src/palettes/layer_menu_tests.rs
@@ -4697,10 +4773,10 @@ index 11e8126..0c461c0 100644
 +}
 diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
 new file mode 100644
-index 0000000..3621556
+index 0000000..c6169d9
 --- /dev/null
 +++ b/crates/ui-egui/src/ribbon.rs
-@@ -0,0 +1,800 @@
+@@ -0,0 +1,834 @@
 +//! The Ribbon: a tabbed command bar under the menu bar, as Windows drafting users know it
 +//! (`UiState::show_ribbon`, on by default — ArtCraft Android build; Options ▸ Display or
 +//! `ui.set {"showRibbon": false}` switches to the AutoCAD 2008 Classic style). Its built-in panels
@@ -5120,9 +5196,14 @@ index 0000000..3621556
 +fn docked_body(app: &mut CadApp, ui: &mut egui::Ui, panel: Panel, size: egui::Vec2) {
 +    match panel {
 +        Panel::Layers => {
-+            crate::palettes::layer_tools_row(app, ui, 18.0, 0.0, 1.0);
-+            ui.add_space(2.0);
-+            crate::palettes::current_layer_combo(app, ui, size.x, 22.0);
++            // Two rows in the panel body: the tools, then the current-layer drop-down fitted to
++            // what is left of the content width (before the × area), never the full panel width.
++            ui.vertical(|ui| {
++                crate::palettes::layer_tools_row(app, ui, 18.0, 0.0, 1.0);
++                ui.add_space(2.0);
++                let combo = ui.available_width().max(0.0);
++                crate::palettes::current_layer_combo(app, ui, combo, 22.0);
++            });
 +        }
 +        Panel::Properties => crate::palettes::properties_compact(app, ui, size.x),
 +        Panel::Blocks => crate::blocks_palette::ribbon_panel(app, ui),
@@ -5132,16 +5213,31 @@ index 0000000..3621556
 +}
 +
 +/// Height of a palette panel docked in the Classic toolbars' band: content-fit, with no name row
-+/// under the body (the palette's name sits inline at the left).
-+pub(crate) const CLASSIC_PANEL_H: f32 = 36.0;
++/// under the body (the palette's name sits inline at the left). 38 dp leaves a little slack
++/// above and below the 26 dp Layers icons (the band's slim 36–40 dp height).
++pub(crate) const CLASSIC_PANEL_H: f32 = 38.0;
 +/// The Classic band's Properties panel: the selection summary and, with nothing selected, the
 +/// property drop-downs on a second row, so it is a little taller.
 +pub(crate) const CLASSIC_PANEL_H_PROPERTIES: f32 = 48.0;
 +/// Width of the `×` (float the palette again) area at the right of a Classic docked palette panel.
 +const CLASSIC_X_W: f32 = 20.0;
-+/// Width of an icon in the Classic band's Layers tools row and the gaps between them.
-+const CLASSIC_LAYER_ICON: f32 = 18.0;
-+const CLASSIC_LAYER_GAP: f32 = 1.0;
++/// Width of an icon in the Classic band's Layers tools row and the gaps between them: the same
++/// 26 dp icon size as the Classic toolbars (`classic::ICON`), so the docked Layers bar matches
++/// the rows above it instead of the earlier cramped 18 dp icons.
++const CLASSIC_LAYER_ICON: f32 = 26.0;
++const CLASSIC_LAYER_GAP: f32 = 2.0;
++/// Width of the current-layer drop-down after the Classic Layers tools in the docked bar: roomy
++/// enough for a long Korean layer name ("한전 설계도 …"), with its own ellipsis when longer.
++const CLASSIC_LAYERS_COMBO_W: f32 = 200.0;
++/// Room the inline palette name takes at the left of a Classic docked panel ("도면층").
++const CLASSIC_LAYERS_NAME_W: f32 = 40.0;
++
++/// Width of the Classic docked Layers bar's tool row: every layer tool at the 26 dp icon size,
++/// `CLASSIC_LAYER_GAP` apart.
++fn classic_layer_tools_width() -> f32 {
++    let n = LAYER_TOOLS.len() as f32;
++    n * CLASSIC_LAYER_ICON + (n - 1.0).max(0.0) * CLASSIC_LAYER_GAP
++}
 +
 +/// Height of a palette panel docked in the Classic toolbars' band.
 +pub(crate) fn classic_panel_height(panel: Panel) -> f32 {
@@ -5161,7 +5257,10 @@ index 0000000..3621556
 +/// left, wide enough for the controls in one row (the band scrolls sideways).
 +fn classic_docked_width(panel: Panel) -> f32 {
 +    match panel {
-+        Panel::Layers => 372.0,
++        // Inline palette name + the 9 layer tools at 26 dp + gap + the roomy layer drop-down + ×.
++        Panel::Layers => {
++            6.0 + CLASSIC_LAYERS_NAME_W + 5.0 + classic_layer_tools_width() + 3.0 + CLASSIC_LAYERS_COMBO_W + CLASSIC_X_W
++        }
 +        Panel::Properties => 344.0,
 +        Panel::Blocks => 300.0,
 +        Panel::ExternalRefs => 300.0,
@@ -5228,12 +5327,13 @@ index 0000000..3621556
 +    match panel {
 +        Panel::Layers => {
 +            // The layer tools and the current-layer drop-down share one row here: the tools take
-+            // their icons' width and the drop-down the rest of the panel.
-+            let n = crate::palettes::LAYER_TOOLS.len() as f32;
-+            let tools = n * CLASSIC_LAYER_ICON + (n - 1.0).max(0.0) * CLASSIC_LAYER_GAP;
++            // their icons' width and the drop-down the rest of the panel. No outer item spacing, so
++            // the drop-down's width is exactly what remains before the × area — it can never
++            // allocate over the × button or past the panel's right edge.
++            ui.spacing_mut().item_spacing.x = 0.0;
 +            crate::palettes::layer_tools_row(app, ui, CLASSIC_LAYER_ICON, 0.0, CLASSIC_LAYER_GAP);
 +            ui.add_space(3.0);
-+            let combo = (size.x - tools - 3.0).max(90.0);
++            let combo = ui.available_width().max(0.0);
 +            crate::palettes::current_layer_combo(app, ui, combo, 24.0);
 +        }
 +        Panel::Properties => crate::palettes::properties_compact(app, ui, size.x),
@@ -5497,8 +5597,18 @@ index 0000000..3621556
 +        assert_eq!(classic_docked_height(&["not.a.panel".to_string()]), 0.0);
 +        // The panel widths leave room for the palette's name inline and its ×.
 +        for panel in DOCKABLE {
-+            assert!(classic_docked_width(*panel) > 200.0 && classic_docked_width(*panel) < 500.0);
++            assert!(classic_docked_width(*panel) > 200.0 && classic_docked_width(*panel) < 600.0);
 +        }
++        // The Classic docked Layers bar: 26 dp icons like the Classic toolbars, a row height with
++        // a little slack above and below the icons, and a width that holds the inline name, the
++        // 9 tools, a roomy layer drop-down and the × area without crowding.
++        assert_eq!(CLASSIC_LAYER_ICON, crate::classic::ICON);
++        assert!(CLASSIC_PANEL_H >= CLASSIC_LAYER_ICON + 8.0 && CLASSIC_PANEL_H <= 40.0);
++        let w = classic_docked_width(Panel::Layers);
++        let needed = 6.0 + CLASSIC_LAYERS_NAME_W + 5.0 + classic_layer_tools_width() + 3.0 + CLASSIC_LAYERS_COMBO_W + CLASSIC_X_W;
++        assert!(w >= needed, "the Layers panel width ({w}) fits its name, 9 26 dp tools, combo and ×");
++        assert!(w >= 480.0, "the Classic Layers bar is wide enough that the layer name never runs into the ×");
++        assert!(classic_layer_tools_width() == LAYER_TOOLS.len() as f32 * 26.0 + (LAYER_TOOLS.len() - 1) as f32 * 2.0);
 +    }
 +}
 diff --git a/crates/ui-egui/src/xrefs.rs b/crates/ui-egui/src/xrefs.rs
@@ -5618,10 +5728,10 @@ index 3c95b7a..001ab95 100644
 +}
 diff --git a/crates/ui-egui/tests/it/ribbon_home.rs b/crates/ui-egui/tests/it/ribbon_home.rs
 new file mode 100644
-index 0000000..4b663ef
+index 0000000..7659a5e
 --- /dev/null
 +++ b/crates/ui-egui/tests/it/ribbon_home.rs
-@@ -0,0 +1,367 @@
+@@ -0,0 +1,467 @@
 +//! The Ribbon is on by default and palette panels dock into it (`ribbonDockedPanels`);
 +//! `showRibbon: false` switches to the AutoCAD 2008 Classic style with its small top toolbars.
 +//! The Home tab panels' buttons start the same commands as the Tool Sets (#306, #1492).
@@ -5858,6 +5968,106 @@ index 0000000..4b663ef
 +    assert!(harness.state().ui.show_ribbon);
 +    assert_eq!(harness.state().ui.ribbon_docked_panels, vec!["blocks".to_string()]);
 +    assert_eq!(harness.get_all_by_role_and_label(Role::Button, "Float Palette").count(), 1, "Blocks is still docked in the Ribbon");
++}
++
++/// Click the lowest button with `label`: the docked Classic Layers palette sits under the
++/// toolbar rows, so among a tool's duplicates (the Standard toolbar shows Layer Properties, Make
++/// Object's Layer Current, Turn Off/Freeze/Lock Layer too) the docked one is the lowest.
++fn click_docked_button(harness: &Harness<'static, CadApp>, label: &str) {
++    let nodes: Vec<_> = harness.get_all_by_role_and_label(Role::Button, label).collect();
++    let node = nodes
++        .iter()
++        .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
++        .unwrap_or_else(|| panic!("no button labelled {label}"));
++    node.click();
++}
++
++#[test]
++fn the_docked_layers_palette_tools_start_their_interactive_commands() {
++    let mut harness = harness(false);
++    harness.state_mut().run("ui.hidepalettes", serde_json::Value::Null).unwrap();
++    harness.run_steps(3);
++    harness.state_mut().ui.ribbon_docked_panels = vec!["layers".into()];
++    harness.run_steps(5);
++
++    // LAYMCH: the palette button used to run LAYMCH with empty JSON (`invalid parameters for
++    // 'laymch': 'layer' is required`); it now starts the prompt as if LAYMCH were typed.
++    let before = harness.state().session.log.len();
++    harness.get_by_role_and_label(Role::Button, "Match Layer").click();
++    harness.run_steps(3);
++    assert_eq!(harness.state().session.running.as_ref().map(|r| r.id.as_str()), Some("laymch"));
++    assert!(harness.state().session.prompt_text().contains("Select objects"), "prompt: {}", harness.state().session.prompt_text());
++    assert!(
++        !harness.state().session.log[before..].iter().any(|l| l.contains("invalid parameters")),
++        "{:?}",
++        &harness.state().session.log[before..]
++    );
++
++    // The other prompt-driven layer tools in the same row start their interactive prompt too.
++    for (label, id, prompt) in [
++        ("Make Object's Layer Current", "laymcur", "Select an object on the layer"),
++        ("Turn Off Layer", "layoff", "Select an object on the layer to be turned off"),
++        ("Freeze Layer", "layfrz", "Select an object on the layer to be frozen"),
++        ("Lock Layer", "laylck", "Select an object on the layer to be locked"),
++        ("Unlock Layer", "layulk", "Select an object on the layer to be unlocked"),
++    ] {
++        harness.state_mut().session.cancel();
++        harness.run_steps(2);
++        let before = harness.state().session.log.len();
++        click_docked_button(&harness, label);
++        harness.run_steps(3);
++        assert_eq!(harness.state().session.running.as_ref().map(|r| r.id.as_str()), Some(id), "{label}");
++        let now = harness.state().session.prompt_text();
++        assert!(now.contains(prompt), "{label}: {now}");
++        assert!(
++            !harness.state().session.log[before..].iter().any(|l| l.contains("invalid parameters")),
++            "{label}: {:?}",
++            &harness.state().session.log[before..]
++        );
++    }
++
++    // With objects selected, the LAYMCH button goes straight to the target-layer prompt, just
++    // as the typed command does.
++    harness.state_mut().session.cancel();
++    let line = harness.state_mut().run("line", json!({"points": [[0, 0], [10, 0]]})).unwrap()["handles"][0].clone();
++    harness.state_mut().run("select", json!({"handles": [line]})).unwrap();
++    harness.run_steps(3);
++    harness.get_by_role_and_label(Role::Button, "Match Layer").click();
++    harness.run_steps(3);
++    assert_eq!(harness.state().session.running.as_ref().map(|r| r.id.as_str()), Some("laymch"));
++    let now = harness.state().session.prompt_text();
++    assert!(now.contains("Select object on target layer"), "prompt: {now}");
++}
++
++#[test]
++fn the_classic_docked_layers_bar_uses_26dp_icons_and_keeps_a_long_name_in_its_combo() {
++    let mut harness = harness(false);
++    harness.state_mut().run("ui.hidepalettes", serde_json::Value::Null).unwrap();
++    harness.run_steps(3);
++    harness.state_mut().ui.ribbon_docked_panels = vec!["layers".into()];
++    let long = "한전 설계도 배전설비 장기계획 2027";
++    harness.state_mut().run("layer.new", json!({"name": long, "current": true})).unwrap();
++    harness.run_steps(5);
++
++    // The docked Layers palette's icons now use the Classic toolbar's 26 dp size.
++    let match_layer = harness.get_by_role_and_label(Role::Button, "Match Layer").rect();
++    assert_eq!(match_layer.size(), vec2(26.0, 26.0), "the docked layer tools use the 26 dp Classic icon size");
++
++    // Its 9 tools end before the drop-down, and the drop-down ends before the × button: the long
++    // Korean layer name stays inside the combo box and never runs over the × or the panel edge.
++    let line = harness.get_by_role_and_label(Role::Button, "Line").rect();
++    let combo = harness
++        .get_all_by_role_and_label(Role::ComboBox, long)
++        .map(|n| n.rect())
++        .find(|r| r.top() > line.bottom())
++        .unwrap_or_else(|| panic!("the docked Layers palette shows the current layer"));
++    let unlock = harness.get_by_role_and_label(Role::Button, "Unlock Layer").rect();
++    let float_btn = harness.get_all_by_role_and_label(Role::Button, "Float Palette").next().unwrap().rect();
++    assert!(unlock.right() <= combo.left() + 0.5, "the tools end before the drop-down: tool {unlock:?}, combo {combo:?}");
++    assert!(combo.right() <= float_btn.left(), "the drop-down ends before the ×: combo {combo:?}, × {float_btn:?}");
++    assert!(combo.width() >= 180.0, "the drop-down is roomy for a Korean layer name: {}", combo.width());
++    assert!((match_layer.center().y - float_btn.center().y).abs() <= 1.0, "the 26 dp icons sit in the docked panel's row");
++    assert!(match_layer.top() > line.bottom(), "the docked Layers palette is under the toolbar rows");
 +}
 +
 +#[test]
